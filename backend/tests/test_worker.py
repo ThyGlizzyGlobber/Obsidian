@@ -1371,6 +1371,40 @@ def test_check_downloading_pack_skips_episode_already_in_ledger(tmp_path, monkey
     assert store.get_request(row.id).status == "complete"
 
 
+def test_check_downloading_pack_files_an_episode_deleted_since_it_last_landed(tmp_path, monkeypatch):
+    """The ledger still has it, as deleted: the pack's copy takes the slot,
+    or the page would go on saying it isn't there."""
+    monkeypatch.setattr(config, "TV_LIBRARY_ROOT", tmp_path / "library")
+    downloads = tmp_path / "downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "Lanterns.S01E01.mkv").write_bytes(b"ep1")
+
+    store = RequestStore(":memory:")
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    existing = store.create_episode_request(
+        tmdb_id=95350, show_id=show.id, title="Lanterns", season_number=1, episode_number=1
+    )
+    store.update_status(existing.id, "complete")
+    store.add_show_episode(show.id, 1, 1, existing.id)
+    store.mark_show_episodes_gone(store.list_show_episodes(show.id), True)
+
+    row = store.create_pack_request(tmdb_id=95350, show_id=show.id, title="Lanterns", season_number=1)
+    store.update_status(row.id, "downloading", result={"torrent_hash": "cccc"})
+    qbt = FakeQBTClient(
+        torrent_states={"cccc": {"progress": 1.0, "save_path": str(downloads)}},
+        torrent_files={"cccc": [{"name": "Lanterns.S01E01.mkv", "size": 3}]},
+    )
+    worker = Worker(store, FakeTMDBClient(), qbt)
+
+    asyncio.run(worker._check_downloading())
+
+    episode_rows = [r for r in store.list_requests() if r.media_type == "episode"]
+    assert len(episode_rows) == 2
+    [ledger] = store.list_show_episodes(show.id)
+    assert ledger.request_id != existing.id and ledger.gone_since is None
+    assert store.get_request(row.id).status == "complete"
+
+
 def test_check_downloading_marks_pack_downloaded_not_filed_when_organize_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TV_LIBRARY_ROOT", tmp_path / "library")
     store = RequestStore(":memory:")
@@ -2071,6 +2105,14 @@ def test_recheck_skips_an_episode_claimed_while_the_setting_was_off():
     assert Worker._recheck_is_due(row, _tv_settings(episode_recheck_interval_hours=1)) is False
     # And the same episode claimed with the setting on is due as ever.
     assert Worker._recheck_is_due(_episode_row(), _tv_settings(episode_recheck_interval_hours=1)) is True
+
+
+def test_recheck_leaves_a_deleted_episode_deleted():
+    """Looking for a better copy of it would bring back what someone
+    chose to be rid of."""
+    row = _episode_row(gone_since="2026-01-01T00:00:00+00:00")
+
+    assert Worker._recheck_is_due(row, _tv_settings(episode_recheck_interval_hours=1)) is False
 
 
 def test_recheck_is_due_once_interval_has_elapsed_since_creation():

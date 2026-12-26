@@ -208,6 +208,38 @@ def refresh_after_import(store, server: PlexServerRow | None, media_type: str, o
         return False
 
 
+def forget_plex_answers() -> None:
+    """Drops what is kept of each server's library, so the next page asks
+    Plex again. Watch history isn't about what's there, so it stays."""
+    _library_index_cache.clear()
+    _show_episodes_cache.clear()
+
+
+def every_servers_shows(store) -> Callable[[str, int], set[tuple[int, int]]] | None:
+    """A lookup `(title, tmdb_id) -> episodes` across every linked server
+    together, read fresh, for deciding an episode is *gone*.
+
+    Unlike show_episodes_on_any_server, which may answer from what it could
+    reach, any server that doesn't answer is raised: "couldn't ask" must
+    never be read as "not there". None when no server has a single show,
+    which says more about Plex (still starting, a library not set up) than
+    about every episode having been deleted."""
+    client = client_from_settings(store.get_settings())
+    servers = [(s, client.library_index(s.url, s.token, "show")) for s in store.list_plex_servers()]
+    if not any(index.items for _, index in servers):
+        return None
+
+    def lookup(title: str, tmdb_id: int) -> set[tuple[int, int]]:
+        found: set[tuple[int, int]] = set()
+        for server, index in servers:
+            item = index.find(title, None, tmdb_id)
+            if item and item.get("rating_key"):
+                found |= client.show_episodes(server.url, server.token, item["rating_key"])
+        return found
+
+    return lookup
+
+
 # Plex as the verifier of what a household actually has of a show: the
 # worker's follow check and pack fallbacks ask this before requesting
 # anything, so an episode already on the server is marked done rather

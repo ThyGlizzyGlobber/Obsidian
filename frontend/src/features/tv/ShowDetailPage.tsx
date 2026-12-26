@@ -305,7 +305,7 @@ export default function ShowDetailPage() {
   // and the ledger is only the fallback for a show Plex can't be asked
   // about (not linked, or not scanned yet).
   const fileTiles: DetailTile[] | null =
-    library && library.files > 0
+    show.on_plex && library && library.files > 0
       ? [
           { label: 'Quality', value: acrossReleases(library.releases, qualityFromName), tone: 'mint' },
           { label: 'Size', value: library.total_bytes ? formatBytes(library.total_bytes) : '—' },

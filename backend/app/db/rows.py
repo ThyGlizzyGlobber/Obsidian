@@ -158,7 +158,8 @@ class ShowEpisodeRow:
     rechecked). `recheck_count`/`last_rechecked_at` back worker.py's
     auto-recheck loop (Stage 12.x), and `recheck_opted_in` records
     whether that loop is entitled to touch this episode at all — see the
-    column's own note in the schema."""
+    column's own note in the schema. `gone_since` is set once a landed
+    episode has been deleted, from Plex and from disk."""
 
     id: int
     show_id: int
@@ -169,6 +170,7 @@ class ShowEpisodeRow:
     recheck_opted_in: bool
     recheck_count: int
     last_rechecked_at: str | None
+    gone_since: str | None = None
 
     @classmethod
     def _from_row(cls, row: sqlite3.Row) -> "ShowEpisodeRow":
@@ -182,6 +184,7 @@ class ShowEpisodeRow:
             recheck_opted_in=bool(row["recheck_opted_in"]),
             recheck_count=row["recheck_count"],
             last_rechecked_at=row["last_rechecked_at"],
+            gone_since=row["gone_since"],
         )
 
 

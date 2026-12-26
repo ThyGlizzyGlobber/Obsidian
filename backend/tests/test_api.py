@@ -5198,3 +5198,60 @@ def test_the_household_list_says_which_servers_each_person_is_on(client_and_deps
 
     assert by_name["friend"] == [friends.id]
     assert by_name["cousin"] == [family.id, friends.id]
+
+
+# ---------------------------------------------------------------------------
+# "Refresh Plex" (library/plex_refresh.py has its own tests)
+# ---------------------------------------------------------------------------
+
+
+def test_refreshing_plex_is_admin_only(non_admin_client):
+    client, _, _, _, _, _ = non_admin_client
+
+    assert client.post("/api/admin/plex-refresh").status_code == 403
+    assert client.get("/api/admin/plex-refresh").status_code == 403
+
+
+def test_refreshing_plex_starts_and_reports(client_and_deps, monkeypatch):
+    client, store, _, _, _, _ = client_and_deps
+    from app.api import plex as plex_routes
+
+    ran = []
+    refresh = plex_routes.PlexRefresh()
+    monkeypatch.setattr(refresh, "run", ran.append)
+    monkeypatch.setattr(plex_routes, "_plex_refresh", refresh)
+
+    assert client.get("/api/admin/plex-refresh").json()["state"] == "idle"
+    response = client.post("/api/admin/plex-refresh")
+
+    assert response.status_code == 202
+    assert response.json() == {"state": "scanning", "gone": 0, "back": 0, "message": None}
+    assert ran == [store]
+
+
+def test_refreshing_with_no_plex_connected_is_refused(client_and_deps):
+    client, store, _, _, _, _ = client_and_deps
+    store.remove_plex_servers()
+
+    assert client.post("/api/admin/plex-refresh").status_code == 409
+
+
+def test_a_deleted_episode_is_offered_again(client_and_deps):
+    client, store, tmdb, worker, _, _ = client_and_deps
+    tmdb.get_tv_season = lambda tmdb_id, season_number: [{"episode_number": 1, "air_date": "2020-01-01"}]
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    row = store.create_episode_request(95350, show.id, "Lanterns", 1, 1)
+    store.update_status(row.id, "complete", result={"note": "filed"})
+    store.add_show_episode(show.id, 1, 1, row.id)
+    before = client.get("/api/tv/95350/season/1/episodes").json()
+    assert before["episodes"][0]["state"] == "in_plex"
+
+    store.mark_show_episodes_gone(store.list_show_episodes(show.id), True)
+
+    after = client.get("/api/tv/95350/season/1/episodes").json()
+    assert after["episodes"][0]["state"] == "missing"
+    assert after["in_plex"] == before["in_plex"] - 1
+    asked = client.post("/api/tv/95350/episodes/1/1")
+    assert asked.status_code == 201
+    assert worker.enqueued == [asked.json()["id"]]
+    assert client.get("/api/tv/95350/season/1/episodes").json()["episodes"][0]["state"] == "requested"

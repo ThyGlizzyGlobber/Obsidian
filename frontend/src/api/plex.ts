@@ -1,5 +1,5 @@
 import { postJson, putJson, request } from './client'
-import type { LinkedPlexServer, PlexStatus } from '../types/settings'
+import type { LinkedPlexServer, PlexRefresh, PlexStatus } from '../types/settings'
 import type { PlexServerSummary } from '../types/auth'
 import type { OnDeck, RecentlyAdded } from '../types/features'
 
@@ -56,6 +56,17 @@ export function reorderPlexServers(serverIds: number[]) {
 
 export function removePlexServer(id: number) {
   return request<LinkedPlexServer[]>(`/api/admin/plex-servers/${id}`, { method: 'DELETE' })
+}
+
+// "Refresh Plex": every server scans its libraries, then what's on Plex is
+// checked again. Starting it answers at once; the second call is how far
+// it has got.
+export function startPlexRefresh() {
+  return request<PlexRefresh>('/api/admin/plex-refresh', { method: 'POST' })
+}
+
+export function getPlexRefresh() {
+  return request<PlexRefresh>('/api/admin/plex-refresh')
 }
 
 // Plex's Continue Watching for the linked server (Home row).

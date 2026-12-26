@@ -171,10 +171,12 @@ class StoreShows:
         a request that failed doesn't count — the pack fallbacks use this
         so a season with failed single-episode attempts still gets its
         season pack (live 2026-09-17: Ted's seasons were skipped as
-        "handled" by dead per-episode rows)."""
+        "handled" by dead per-episode rows). Neither does one that landed
+        and has since been deleted."""
         row = self._conn.execute(
             "SELECT 1 FROM show_episodes e JOIN requests r ON r.id = e.request_id "
             "WHERE e.show_id = ? AND e.season_number = ? AND e.episode_number = ? "
+            "AND e.gone_since IS NULL "
             "AND r.status IN ('queued', 'searching', 'downloading', 'downloaded, not filed', 'complete')",
             (show_id, season_number, episode_number),
         ).fetchone()
@@ -182,8 +184,9 @@ class StoreShows:
 
     def add_show_episode(self, show_id: int, season_number: int, episode_number: int, request_id: int) -> None:
         """Claims the episode's ledger slot for `request_id`. An existing
-        claim stands, unless its request was cancelled or failed — then
-        the new request takes the slot over.
+        claim stands, unless its request was cancelled or failed, or the
+        episode has since been deleted — then the new request takes the
+        slot over.
 
         Stamps the claim with whether upgrade-rechecking is on right now,
         rather than taking it as an argument: every one of the five
@@ -200,8 +203,8 @@ class StoreShows:
                 # keeping whatever the abandoned attempt was created
                 # under.
                 "request_id = excluded.request_id, created_at = excluded.created_at, "
-                "recheck_opted_in = excluded.recheck_opted_in "
-                "WHERE (SELECT status FROM requests WHERE id = show_episodes.request_id) "
+                "recheck_opted_in = excluded.recheck_opted_in, gone_since = NULL "
+                "WHERE show_episodes.gone_since IS NOT NULL OR (SELECT status FROM requests WHERE id = show_episodes.request_id) "
                 "IN ('cancelled', 'no qualifying results', 'insufficient free space', 'failed')",
                 (show_id, season_number, episode_number, request_id, now_iso(), 1 if recheck_opted_in else 0),
             )
@@ -241,6 +244,39 @@ class StoreShows:
         else:
             rows = self._conn.execute("SELECT * FROM show_episodes ORDER BY id ASC").fetchall()
         return [ShowEpisodeRow._from_row(r) for r in rows]
+
+    def list_landed_episodes(self) -> dict[int, list[ShowEpisodeRow]]:
+        """Every episode the ledger says the household has, by show: what
+        "Refresh Plex" checks against Plex itself."""
+        rows = self._conn.execute(
+            "SELECT e.* FROM show_episodes e JOIN requests r ON r.id = e.request_id "
+            "WHERE r.status = 'complete' ORDER BY e.id ASC"
+        ).fetchall()
+        by_show: dict[int, list[ShowEpisodeRow]] = {}
+        for row in rows:
+            by_show.setdefault(row["show_id"], []).append(ShowEpisodeRow._from_row(row))
+        return by_show
+
+    def is_show_episode_gone(self, show_id: int, season_number: int, episode_number: int) -> bool:
+        """Whether this episode landed once and has since been deleted."""
+        row = self._conn.execute(
+            "SELECT 1 FROM show_episodes WHERE show_id = ? AND season_number = ? AND episode_number = ? "
+            "AND gone_since IS NOT NULL",
+            (show_id, season_number, episode_number),
+        ).fetchone()
+        return row is not None
+
+    def mark_show_episodes_gone(self, episodes: list[ShowEpisodeRow], gone: bool) -> None:
+        """Records these ledger rows as deleted, or as back again. Each
+        only while it still holds the request it was read with: an episode
+        asked for again meanwhile is a new claim, not this one."""
+        stamp = now_iso() if gone else None
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE show_episodes SET gone_since = ? WHERE id = ? AND request_id = ?",
+                [(stamp, e.id, e.request_id) for e in episodes],
+            )
+            self._conn.commit()
 
     def record_episode_recheck(self, show_episode_id: int, new_request_id: int | None = None) -> None:
         """Bumps `recheck_count`/`last_rechecked_at` for one recheck attempt.

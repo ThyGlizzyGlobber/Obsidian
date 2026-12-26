@@ -507,7 +507,8 @@ class DownloadWatching:
 
         organized = 0
         for season, episode, target_path in placed:
-            if await asyncio.to_thread(self.store.has_show_episode, row.show_id, season, episode):
+            handled = await asyncio.to_thread(self.store.has_show_episode, row.show_id, season, episode)
+            if handled and not await asyncio.to_thread(self.store.is_show_episode_gone, row.show_id, season, episode):
                 # Already tracked — e.g. the per-episode scheduler (Stage
                 # 12) or an earlier pack already organized this exact
                 # episode. Leave its existing requests/ledger row alone

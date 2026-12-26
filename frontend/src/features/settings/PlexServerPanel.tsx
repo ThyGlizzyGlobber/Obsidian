@@ -18,6 +18,7 @@ import ErrorState from '../../components/ui/ErrorState'
 import { ApiError } from '../../api/client'
 import Icon from '../../components/ui/Icon'
 import LibraryRows from './LibraryRows'
+import PlexRefreshRow from './PlexRefreshRow'
 import { useSession } from '../auth/useSession'
 import { useSwitchServer } from '../../lib/useSwitchServer'
 
@@ -270,7 +271,12 @@ export default function PlexServerPanel() {
 
       {error && <div className="plex-error">{error}</div>}
 
-      {status.linked && phase === 'status' && <LibraryRows part="library" />}
+      {status.linked && phase === 'status' && (
+        <>
+          <LibraryRows part="library" />
+          <PlexRefreshRow />
+        </>
+      )}
     </div>
   )
 }

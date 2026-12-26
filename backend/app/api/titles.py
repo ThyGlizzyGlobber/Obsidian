@@ -45,6 +45,10 @@ def _plex_file_available(
     return available
 
 
+def forget_plex_files() -> None:
+    _plex_file_cache.clear()
+
+
 def _aired_episode_count(show: dict) -> int:
     """Episodes TMDB says have aired: every season before the one the
     last-aired episode is in, in full, plus that episode's number.

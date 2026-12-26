@@ -171,10 +171,11 @@ export default function MovieDetailPage() {
   // these tiles used to disappear while the file was still on disk; the
   // ledger outlives history. Its size is also the real on-disk one
   // rather than the size the torrent advertised, which differ whenever a
-  // release bundled a sample or subtitles.
+  // release bundled a sample or subtitles. Only while Plex has it: the
+  // ledger also outlives a file somebody deleted.
   const library = movie.library
   const fileTiles: DetailTile[] | null =
-    library && library.files > 0
+    movie.on_plex && library && library.files > 0
       ? [
           { label: 'Quality', value: acrossReleases(library.releases, qualityFromName), tone: 'mint' },
           { label: 'Size', value: library.total_bytes ? formatBytes(library.total_bytes) : '—' },
