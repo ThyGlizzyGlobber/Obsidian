@@ -195,7 +195,9 @@ def test_torrent_files_converts_each_entry_to_a_plain_dict():
     client = object.__new__(QBTClient)
     fake_files = [FakeFile(name="Show.S01E01.mkv", size=8_000_000_000), FakeFile(name="Show.S01E01.nfo", size=1000)]
     client._client = type(
-        "FakeUnderlyingClient", (), {"torrents_files": lambda self, torrent_hash=None, **kw: fake_files}
+        "FakeUnderlyingClient",
+        (),
+        {"torrents_files": lambda self, torrent_hash=None, **kw: fake_files, "torrents_info": lambda self, **kw: []},
     )()
 
     result = client.torrent_files("abc123")
@@ -223,7 +225,9 @@ def test_search_leaves_colons_out():
 
 def _client_with_trackers(trackers):
     client = object.__new__(QBTClient)
-    client._client = type("FakeUnderlyingClient", (), {"torrents_trackers": lambda self, torrent_hash: trackers})()
+    client._client = type("FakeUnderlyingClient", (), {
+        "torrents_trackers": lambda self, torrent_hash: trackers, "torrents_info": lambda self, **kw: [],
+    })()
     return client
 
 
@@ -252,5 +256,90 @@ def test_tracker_seeds_of_a_torrent_that_has_gone_is_unknown():
         raise qbittorrentapi.NotFound404Error("gone")
 
     client = object.__new__(QBTClient)
-    client._client = type("FakeUnderlyingClient", (), {"torrents_trackers": _gone})()
+    client._client = type("FakeUnderlyingClient", (), {"torrents_trackers": _gone, "torrents_info": lambda self, **kw: []})()
     assert client.tracker_seeds("abc") is None
+
+
+# -- hybrid torrents: added by their v1 hash, then filed by qBittorrent under
+#    the v2 one as soon as it knows it. Deck the Halls' real hashes. --
+
+_V1 = "996ba98cebe1cd93bbe359a16e46fabc64c1d9ac"
+_V2 = "f880289f5ecd5f95604886c71b9ff99a725795ac99d72b1219b5d5d85c939f14"
+_PLAIN = "50ab088033f4e700bc03509175a8a73f0c6b7796"
+
+
+class FakeTorrentList:
+    """qBittorrent's torrent list, answering only to the ID in use, as the
+    real one does."""
+
+    def __init__(self):
+        self.torrents = [
+            {"hash": _V1, "infohash_v1": _V1, "infohash_v2": "", "name": "Deck the Halls"},
+            {"hash": _PLAIN, "infohash_v1": _PLAIN, "infohash_v2": "", "name": "The Holdovers"},
+        ]
+        self.asked: list[tuple[str, str]] = []
+
+    def metadata_arrives(self):
+        self.torrents[0].update(hash=_V2[:40], infohash_v2=_V2)
+
+    def torrents_info(self, torrent_hashes=None):
+        wanted = [torrent_hashes] if isinstance(torrent_hashes, str) else torrent_hashes
+        return [t for t in self.torrents if wanted is None or t["hash"] in wanted]
+
+    def torrents_files(self, torrent_hash):
+        self.asked.append(("files", torrent_hash))
+        return []
+
+    def torrents_trackers(self, torrent_hash):
+        self.asked.append(("trackers", torrent_hash))
+        return []
+
+    def torrents_delete(self, delete_files, torrent_hashes):
+        self.asked.append(("delete", torrent_hashes))
+
+
+@pytest.fixture
+def hybrid():
+    client = object.__new__(QBTClient)
+    client._client = FakeTorrentList()
+    return client
+
+
+def test_a_hybrid_torrent_keeps_its_hash_when_qbittorrent_renames_it(hybrid):
+    before = hybrid.existing_torrent_hashes()
+    hybrid._client.metadata_arrives()
+
+    # Unchanged, so an add running at that moment can't take it for its own.
+    assert hybrid.existing_torrent_hashes() == before == {_V1, _PLAIN}
+    assert hybrid.torrent_info(_V1)["name"] == "Deck the Halls"
+    assert {t["hash"] for t in hybrid.list_torrents()} == {_V1, _PLAIN}
+    found = hybrid.torrents_info_many([_V1, _PLAIN, "0" * 40])
+    assert {h: t["name"] for h, t in found.items()} == {_V1: "Deck the Halls", _PLAIN: "The Holdovers"}
+
+
+def test_a_hybrid_torrent_recorded_under_its_v2_id_is_still_found(hybrid):
+    """What a request made before this was fixed may have on record."""
+    hybrid._client.metadata_arrives()
+    assert hybrid.torrent_info(_V2[:40])["hash"] == _V1
+    assert list(hybrid.torrents_info_many([_V2[:40]])) == [_V2[:40]]
+
+
+def test_everything_asked_of_a_hybrid_torrent_uses_the_id_in_use(hybrid):
+    hybrid._client.metadata_arrives()
+    hybrid.torrent_files(_V1)
+    hybrid.tracker_seeds(_V1)
+    hybrid.delete_torrent(_V1)
+    assert hybrid._client.asked == [("files", _V2[:40]), ("trackers", _V2[:40]), ("delete", _V2[:40])]
+
+
+def test_a_torrent_that_has_really_gone_is_still_gone(hybrid):
+    assert hybrid.torrent_info("0" * 40) is None
+    assert hybrid.torrents_info_many(["0" * 40]) == {}
+
+
+def test_a_plain_torrent_takes_one_call_to_look_up(hybrid):
+    calls = []
+    real = hybrid._client.torrents_info
+    hybrid._client.torrents_info = lambda **kw: calls.append(kw) or real(**kw)
+    hybrid.torrents_info_many([_PLAIN])
+    assert len(calls) == 1

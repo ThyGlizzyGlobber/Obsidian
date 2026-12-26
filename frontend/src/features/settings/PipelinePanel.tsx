@@ -91,7 +91,7 @@ export default function PipelinePanel() {
           ))}
         </select>
       </SettingRow>
-      <SettingRow label="File size" hint="The smallest and largest download you'll accept, in GB.">
+      <SettingRow label="File size" hint="The smallest and largest download you'll accept, in GB. Single episodes can be smaller.">
         <input type="number" min="0" step="1" value={minSize} onChange={(e) => setMinSize(e.target.value)} aria-label="Smallest size in GB" style={{ width: 90 }} />
         <span className="setting-unit">to</span>
         <input type="number" min="0" step="1" value={maxSize} onChange={(e) => setMaxSize(e.target.value)} aria-label="Largest size in GB" style={{ width: 90 }} />

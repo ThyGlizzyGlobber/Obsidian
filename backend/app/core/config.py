@@ -351,6 +351,13 @@ SEEDER_TIERS = (
 UNKNOWN_SEEDERS_SCORE = 1
 
 MIN_SIZE_GB = 1
+# The same floor for a single episode, used when it's below the household's
+# own. One setting covers movies, packs and episodes, and 1 GB is a sensible
+# least for the first two; a half-hour cartoon never gets there. All 97
+# copies of Ted: The Animated Series' first eight episodes were turned down
+# for size, the largest being 0.67 GB (2026-12-27). The floor is only here to
+# drop samples and mislabelled files, which 0.1 still does.
+EPISODE_MIN_SIZE_GB = 0.1
 MAX_SIZE_GB = 150
 
 # A pick whose swarm never materialises. worker._check_downloading only
