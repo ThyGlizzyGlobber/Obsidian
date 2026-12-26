@@ -169,14 +169,19 @@ def _title_subtitle_split(title: str) -> tuple[str, str] | None:
     return None
 
 
-# Subtitles that only say "this is the film of…". "Batman Beyond: The
+# Subtitles that only say what kind of thing the title is. "Batman Beyond: The
 # Movie" is the film of the show Batman Beyond, so its head names a
 # different work — the series — and its tail names nothing at all. Split
 # like any other title, the head let every series pack through as the
 # movie: a search for it turned up "Batman Beyond (1999) BDRip",
 # "Batman Beyond Complete (1999) HDTV" and "Batman Beyond (1999-2001)
-# DVDRip", all the show, and nothing else passed (2026-09-29).
-_FILM_OF_SUBTITLES = {"the movie", "the motion picture", "the film", "movie"}
+# DVDRip", all the show, and nothing else passed (2026-09-29). "Ted: The
+# Animated Series" is the same thing the other way round: cut to "Ted", it
+# took the live-action Ted's episodes for its own (2026-12-27).
+_FORMAT_SUBTITLES = {
+    "the movie", "the motion picture", "the film", "movie",
+    "the animated series", "animated series", "the series", "the tv series", "the anime",
+}
 
 
 def without_apostrophes(name: str) -> str:
@@ -185,12 +190,22 @@ def without_apostrophes(name: str) -> str:
     return _APOSTROPHE_RE.sub("", name)
 
 
+def short_names(title: str) -> list[str]:
+    """The title without its subtitle, and the subtitle on its own — or
+    nothing, when there is no subtitle or it only says what kind of thing
+    the title is (_FORMAT_SUBTITLES)."""
+    split = _title_subtitle_split(title)
+    if split is None or normalize_text(split[1]) in _FORMAT_SUBTITLES:
+        return []
+    return list(split)
+
+
 def generate_variants(title: str, original_title: str, release_year: int | None) -> list[str]:
     """Up to MAX_VARIANTS ranked queries: canonical title, original_title
     (if different), title without subtitle, subtitle without title,
     title+year. Deduplicated on normalized form, original ranking order
-    preserved. A subtitle that only says the title is a film ("…: The
-    Movie") isn't split off: see _FILM_OF_SUBTITLES."""
+    preserved. A subtitle that only says what the title is ("…: The
+    Movie") isn't split off: see _FORMAT_SUBTITLES."""
     candidates = [title]
 
     if normalize_text(original_title) != normalize_text(title):
@@ -207,17 +222,7 @@ def generate_variants(title: str, original_title: str, release_year: int | None)
         if joined != name:
             candidates.insert(candidates.index(name) + 1, joined)
 
-    split = _title_subtitle_split(title)
-    if split and normalize_text(split[1]) in _FILM_OF_SUBTITLES:
-        split = None
-    if split:
-        head, tail = split
-        seen_so_far = {normalize_text(c) for c in candidates}
-        if normalize_text(head) not in seen_so_far:
-            candidates.append(head)
-            seen_so_far.add(normalize_text(head))
-        if normalize_text(tail) not in seen_so_far:
-            candidates.append(tail)
+    candidates.extend(short_names(title))
 
     if release_year:
         candidates.append(f"{title} {release_year}")

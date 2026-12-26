@@ -272,10 +272,30 @@ def passes_non_video_filter(tokens: list[str]) -> bool:
     return not any(normalize_text(blocked) in tokens for blocked in config.NON_VIDEO_BLOCKLIST)
 
 
-def passes_quality_filters(tokens: list[str], settings: PipelineSettings) -> bool:
+def without_title(tokens: list[str], titles: list[str]) -> list[str]:
+    """The release name with its title taken out, leaving what it says
+    about itself. The title's own words aren't tags: "Zip Wire" isn't an
+    archive and "Cam" isn't a cam rip, but every copy of Zip Wire was turned
+    down as a .zip (2026-12-27).
+
+    Only the title where it stands as the title, and only once, so
+    "Zip.Wire.2026.1080p.zip" and "Cam.2018.CAM" still say what they are."""
+    for phrase in sorted((tokenize(t) for t in titles), key=len, reverse=True):
+        if not phrase:
+            continue
+        for start in _phrase_positions(tokens, phrase):
+            end = start + len(phrase)
+            if _title_stands_alone(tokens, start, end, None):
+                return tokens[:start] + tokens[end:]
+    return tokens
+
+
+def passes_quality_filters(tokens: list[str], titles: list[str], settings: PipelineSettings) -> bool:
     """The resolution floor, language, cam and non-video checks, in that
     order — the part of every relevance gate (movie, episode, season pack,
-    series pack) that doesn't care what kind of release it's looking at."""
+    series pack) that doesn't care what kind of release it's looking at.
+    `titles` are the names the release may go by, whose words don't count."""
+    tokens = without_title(tokens, titles)
     return (
         passes_resolution_floor(tokens, settings.min_resolution)
         and passes_language_filter(
@@ -338,7 +358,7 @@ def passes_relevance_gate(file_name: str, identity: MediaIdentity, settings: Pip
     return (
         matches_any_variant(tokens, identity.variants, identity.release_year)
         and _year_within_tolerance(tokens, identity.release_year)
-        and passes_quality_filters(tokens, settings)
+        and passes_quality_filters(tokens, identity.variants, settings)
         and passes_not_a_tv_episode_filter(tokens)
         and passes_not_a_series_filter(tokens, title_tokens)
     )

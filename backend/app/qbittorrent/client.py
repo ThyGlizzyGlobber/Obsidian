@@ -38,7 +38,12 @@ class QBTClient:
 
     def search(self, pattern: str, category: str = "movies", plugins: str = "enabled") -> list[dict]:
         """Runs one search job to completion (or the time ceiling), always
-        deleting the job in `finally`. Returns the raw result rows."""
+        deleting the job in `finally`. Returns the raw result rows.
+
+        Colons are left out, as anyone typing a title into a tracker would:
+        no release name can hold one, and plugins like limetorrents and eztv
+        put the pattern straight into the page's address."""
+        pattern = " ".join(pattern.replace(":", " ").split())
         job = self._client.search.start(pattern=pattern, plugins=plugins, category=category)
         try:
             elapsed = 0.0

@@ -9,7 +9,7 @@ import pytest
 from app.library import audio, containers, packs
 from app.core import config
 from app.matching.resolve import MediaIdentity
-from app.matching.tv_resolve import ShowIdentity
+from app.matching.tv_resolve import ShowIdentity, identity_from_show
 from app.library.filing import (
     MediaOrganizerError,
     NoVideoFileError,
@@ -1640,3 +1640,19 @@ def test_what_the_organizer_wont_file_does_not_count_toward_the_span(tmp_path):
     qbt = FakeQBTClient(str(root), [{"name": n} for n in names])
 
     assert packs.pack_season_span("hash", qbt) == (1, 2)
+
+
+def test_another_shows_file_is_not_this_shows_episode(tmp_path, monkeypatch):
+    """"ted - s01e01" on disk made Ted: The Animated Series' first episode
+    look downloaded, 2026-12-27."""
+    show = {"id": 291074, "name": "ted: the animated series", "original_name": "ted: the animated series"}
+    animated = identity_from_show(291074, show, client=None)  # never asked: neither half is a name
+    monkeypatch.setattr(config, "TV_LIBRARY_ROOT", tmp_path)
+    season = tmp_path / "ted (2024) {tmdb-201834}" / "Season 01"
+    season.mkdir(parents=True)
+    (season / "ted - s01e01.mkv").write_text("x")
+    assert find_existing_episode_file(animated, 1, 1) is None
+
+    mine = season / "ted the animated series - s01e01.mkv"
+    mine.write_text("x")
+    assert find_existing_episode_file(animated, 1, 1) == mine

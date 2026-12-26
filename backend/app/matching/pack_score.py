@@ -114,7 +114,7 @@ def passes_season_pack_gate(
         )
         and has_season_token(tokens, season)
         and not has_any_episode_token(tokens)
-        and passes_quality_filters(tokens, settings)
+        and passes_quality_filters(tokens, identity.titles_for(season), settings)
     )
 
 
@@ -194,7 +194,7 @@ def passes_season_range_pack_gate(
         )
         and has_season_range_marker(tokens, start, end)
         and not has_any_episode_token(tokens)
-        and passes_quality_filters(tokens, settings)
+        and passes_quality_filters(tokens, identity.variants, settings)
     )
 
 
@@ -234,5 +234,5 @@ def passes_series_pack_gate(
             tokens, identity.variants, identity.first_air_year, config.PACK_YEAR_TOLERANCE
         )
         and is_series_shaped(tokens, identity.number_of_seasons, identity.finished_seasons)
-        and passes_quality_filters(tokens, settings)
+        and passes_quality_filters(tokens, identity.variants, settings)
     )

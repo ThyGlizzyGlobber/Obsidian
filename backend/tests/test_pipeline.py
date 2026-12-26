@@ -1415,6 +1415,7 @@ HARRY_POTTER = identity_from_show(
         "first_air_date": "2026-12-25",
         "seasons": [{"season_number": 1, "name": "Harry Potter and the Philosopher's Stone", "air_date": "2026-12-25"}],
     },
+    FakeTMDBClient(),
 )
 
 

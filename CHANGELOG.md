@@ -89,6 +89,11 @@ records the minor and major releases, and the patches worth calling out. See
 - Releases named after a season instead of the show ("Harry Potter and the Philosopher's
   Stone" for season 1 of "Harry Potter") weren't recognised.
 - When qBittorrent refused a release, the request failed instead of trying the next one.
+- "Zip Wire" could never be found: every copy was turned down as a .zip file because of its
+  own title. Words in a title no longer count against it.
+- "Ted: The Animated Series" was mixed up with "Ted": it could download the other show's
+  episodes, or count them as already here. The same went for any show whose shortened name
+  is a different show, such as "Star Trek: Discovery" and "Star Trek".
 
 - Downloads didn't start if qBittorrent came up after Obsidian, as it does on a cold start
   with qBittorrent waiting on its VPN, until Obsidian was restarted. Obsidian now keeps

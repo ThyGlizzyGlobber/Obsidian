@@ -15,6 +15,7 @@ from app.catalogue.tmdb import TMDBClient
 from app.matching.normalize import (
     generate_variants,
     normalize_text,
+    short_names,
     token_overlap,
     tokenize,
     without_apostrophes,
@@ -290,10 +291,51 @@ def _finished_seasons(show: dict, today: str | None = None) -> int | None:
 
 
 def resolve_show(tmdb_id: int, client: TMDBClient) -> ShowIdentity:
-    return identity_from_show(tmdb_id, client.get_tv(tmdb_id))
+    return identity_from_show(tmdb_id, client.get_tv(tmdb_id), client)
 
 
-def identity_from_show(tmdb_id: int, show: dict) -> ShowIdentity:
+# How many TMDB votes make a show one people have heard of. TMDB is full of
+# entries nobody has rated ("Discovery" alone has five, with two votes
+# between them); no release goes by their names, and letting them claim a
+# word would cost real shows their short names. The shows that do clash are
+# far above it: Ted has 804, the 1966 Star Trek 1,630, Special Ops 75.
+_KNOWN_SHOW_VOTES = 10
+
+
+def _names_another_show(name: str, tmdb_id: int, client: TMDBClient) -> bool:
+    """Whether a different show goes by exactly this name."""
+    key = normalize_text(name)
+    try:
+        results = client.search_tv(name).get("results", []) or []
+    except Exception:  # noqa: BLE001 — can't tell, so don't risk the wrong show
+        logger.warning("tmdb_id=%s: couldn't check whether %r is another show; not using it", tmdb_id, name)
+        return True
+    return any(
+        r.get("id") != tmdb_id
+        and key in (normalize_text(r.get("name") or ""), normalize_text(r.get("original_name") or ""))
+        and (r.get("vote_count") or 0) >= _KNOWN_SHOW_VOTES
+        for r in results
+    )
+
+
+def _own_variants(tmdb_id: int, title: str, original_title: str, client: TMDBClient) -> list[str]:
+    """`generate_variants` without the short names that are another show's.
+
+    An episode carries no year to tell two shows apart, so the name has to:
+    "Star Trek S01E01" is the 1966 show, never "Star Trek: Discovery". Used
+    for Discovery it would fetch the wrong episode, and count a file of the
+    other show already in the library as this one's."""
+    variants = generate_variants(title, original_title, release_year=None)
+    full = {normalize_text(title), normalize_text(original_title)}
+    taken = {
+        normalize_text(name)
+        for name in short_names(title)
+        if normalize_text(name) not in full and _names_another_show(name, tmdb_id, client)
+    }
+    return [v for v in variants if normalize_text(v) not in taken]
+
+
+def identity_from_show(tmdb_id: int, show: dict, client: TMDBClient) -> ShowIdentity:
     """`resolve_show` for a caller that already holds the `get_tv` payload
     and needs it too, so the same show isn't fetched twice."""
     title = show.get("name") or show.get("original_name") or ""
@@ -304,7 +346,7 @@ def identity_from_show(tmdb_id: int, show: dict) -> ShowIdentity:
     # No release-year variant: unlike a movie, a show has no single release
     # year an episode's search query would benefit from (the episode token
     # itself is the tighter signal — see Stage 10's pass-one design).
-    variants = generate_variants(title, original_title, release_year=None)
+    variants = _own_variants(tmdb_id, title, original_title, client)
 
     return ShowIdentity(
         tmdb_id=tmdb_id,
