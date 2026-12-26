@@ -51,6 +51,7 @@
   }
 }
 .episode-card {
+  align-content: start;
   min-width: 0;
   display: grid;
   gap: 8px;
@@ -158,6 +159,22 @@
 }
 .episode-request-btn.error {
   color: var(--status-failed);
+}
+/* On an episode that's already on Plex: there when it's needed, without
+   a season of finished episodes reading as a row of things to do. */
+.episode-request-btn.quiet:not(:hover) {
+  background: none;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+.episode-request-btn.quiet {
+  margin-left: -12px;
+}
+.episode-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: 11.5px;
 }
 .episode-request-btn[disabled] {
   opacity: 0.6;

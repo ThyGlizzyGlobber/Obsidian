@@ -15,7 +15,7 @@ from app.catalogue import trailers
 from app.core import config, version
 from app.db import RequestStore
 from app.matching.pipeline_settings import resolve_pipeline_settings
-from app.plex.client import PlexClient
+from app.plex.client import LibraryIndex, PlexClient
 from app.updater import channel, updates
 from app.updater.deploy import DeployError
 
@@ -4758,6 +4758,122 @@ def test_rejecting_a_season_this_app_never_filed_is_refused(client_and_deps):
     assert client.post("/api/tv/95350/seasons/2/reject-current").status_code == 409
 
 
+def test_rejecting_a_season_that_came_as_a_pack(client_and_deps, tmp_path):
+    """A pack's files are recorded as a pack's, not an episode's, and the
+    route only looked for the latter: "nothing filed by Obsidian" for
+    exactly the seasons it was written for."""
+    client, store, _, _, _, _ = client_and_deps
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    paths = [tmp_path / f"Lanterns - s02e0{n}.mkv" for n in (1, 2)]
+    for path in paths:
+        path.write_bytes(b"jump cuts")
+    row = store.create_pack_request(95350, show.id, "Lanterns", 2)
+    store.update_status(row.id, "downloading", result={"torrent_hash": "beef", "winner": {"fileName": "Lanterns.S02.2160p"}})
+    store.mark_organized(row.id, [str(p) for p in paths], ["beef"], "2000-01-01T00:00:00+00:00")
+
+    response = client.post("/api/tv/95350/seasons/2/reject-current")
+
+    assert response.status_code == 200, response.text
+    assert not any(p.exists() for p in paths)
+
+
+# ---------------------------------------------------------------------------
+# Replacing one episode.
+# ---------------------------------------------------------------------------
+
+
+def _episode(client, number, season=2):
+    episodes = client.get(f"/api/tv/95350/season/{season}/episodes").json()
+    return next(e for e in episodes["episodes"] if e["episode_number"] == number), episodes
+
+
+def _two_old_episodes(tmdb):
+    tmdb.get_tv_season = lambda tmdb_id, season_number: [
+        {"episode_number": n, "name": f"Part {n}", "air_date": "2020-01-01"} for n in (1, 2)
+    ]
+
+
+def test_replacing_an_episode_keeps_its_copy_until_the_new_one_lands(client_and_deps, tmp_path):
+    client, store, tmdb, worker, _, _ = client_and_deps
+    _two_old_episodes(tmdb)
+    show, paths = _filed_season(store, tmp_path, 95350, 2, [1, 2], "beef", "Lanterns.S02E01.1080p.WEB.mkv")
+    assert client.get("/api/tv/95350/episodes/2/1/copy").json() == {"available": True, "reason": None}
+
+    response = client.post("/api/tv/95350/episodes/2/1/replace", json={})
+
+    assert response.status_code == 201, response.text
+    request_id = response.json()["id"]
+    assert worker.enqueued == [request_id]
+    assert "replaces_paths" not in response.json()
+    assert all(p.exists() for p in paths)
+    assert store.get_request(request_id).replaces_paths == [str(paths[0])]
+    assert store.get_rejected_torrent_hashes(95350) == {"beef"}
+    episode, season = _episode(client, 1)
+    assert (episode["state"], episode["replacing"], episode["request_id"]) == ("requested", True, request_id)
+    assert season["in_plex"] == 2  # still watchable
+    assert client.post("/api/tv/95350/episodes/2/1/replace", json={}).status_code == 409
+
+    # Nothing better turned up: the household has what it had, and is told.
+    store.update_status(request_id, "no qualifying results")
+    episode, _ = _episode(client, 1)
+    assert (episode["state"], episode["replacing"], episode["replace_failed"]) == ("in_plex", False, True)
+    assert _episode(client, 2)[0]["replace_failed"] is False
+    assert client.post("/api/tv/95350/episodes/2/1/replace", json={}).status_code == 201
+
+
+def test_a_broken_episode_is_deleted_now_and_asked_for_again(client_and_deps, tmp_path):
+    client, store, tmdb, worker, qbt, _ = client_and_deps
+    _two_old_episodes(tmdb)
+    qbt._torrent_states = {"beef": {"progress": 1.0}}
+    show, paths = _filed_season(store, tmp_path, 95350, 2, [1, 2], "beef", "Lanterns.S02E01.1080p.WEB.mkv")
+
+    response = client.post("/api/tv/95350/episodes/2/1/replace", json={"broken": True})
+
+    assert response.status_code == 201, response.text
+    request_id = response.json()["id"]
+    assert not paths[0].exists() and paths[1].exists()
+    assert qbt.deleted == [("beef", True)]
+    assert store.get_request(request_id).replaces_paths is None
+    episode, season = _episode(client, 1)
+    assert (episode["state"], episode["replacing"]) == ("requested", False)
+    assert season["in_plex"] == 1
+
+    # With no copy left, a failure is an ordinary one, and Retry works.
+    store.update_status(request_id, "no qualifying results")
+    assert _episode(client, 1)[0]["state"] == "failed"
+    assert client.post("/api/tv/95350/episodes/2/1").status_code == 201
+
+
+def test_qbittorrent_failing_doesnt_lose_a_broken_episodes_replacement(client_and_deps, tmp_path):
+    client, store, tmdb, worker, qbt, _ = client_and_deps
+    _two_old_episodes(tmdb)
+    _filed_season(store, tmp_path, 95350, 2, [1], "beef", "Lanterns.S02E01.1080p.WEB.mkv")
+
+    def down(torrent_hash):
+        raise ConnectionError("down")
+
+    qbt.torrent_info = down
+    assert client.post("/api/tv/95350/episodes/2/1/replace", json={"broken": True}).status_code == 201
+    assert len(worker.enqueued) == 1
+
+
+def test_an_episode_that_cant_be_replaced_is_refused_with_nothing_deleted(client_and_deps, monkeypatch, tmp_path):
+    client, store, tmdb, worker, _, _ = client_and_deps
+    _season_with_todays_episode(tmdb)
+    # No file on record, and Plex doesn't have it either.
+    monkeypatch.setattr(PlexClient, "locate", lambda self, *a, **k: None)
+    monkeypatch.setattr(PlexClient, "library_index", lambda self, *a, **k: LibraryIndex([]))
+    assert client.post("/api/tv/95350/episodes/1/1/replace", json={"broken": True}).status_code == 409
+    assert client.get("/api/tv/95350/episodes/1/1/copy").json()["available"] is False
+
+    # Filed, but its replacement is still inside the air buffer.
+    _, [path] = _filed_season(store, tmp_path, 95350, 1, [2], "beef", "Lanterns.S01E02.1080p.WEB.mkv")
+    store.update_settings({"episode_air_buffer_hours": HELD_BUFFER_HOURS})
+    assert client.post("/api/tv/95350/episodes/1/2/replace", json={"broken": True}).status_code == 409
+    assert path.exists() and worker.enqueued == []
+    assert store.get_rejected_torrent_hashes(95350) == set()
+
+
 # ---------------------------------------------------------------------------
 # More than one Plex server: a session is served by the server its sign-in
 # came in through, and an admin can move between them.
@@ -5063,6 +5179,8 @@ def test_with_two_servers_only_an_admin_can_replace_a_copy(client_and_deps):
 
     assert client.post("/api/movies/693134/reject-current").status_code == 403
     assert client.post("/api/tv/95350/seasons/1/reject-current").status_code == 403
+    assert client.post("/api/tv/95350/episodes/1/1/replace", json={}).status_code == 403
+    assert "admin" in client.get("/api/tv/95350/episodes/1/1/copy").json()["reason"]
     assert client.post("/api/requests", json={"tmdb_id": 693134, "redownload_mode": "upgrade"}).status_code == 403
     assert (
         client.post("/api/tv/95350/bulk-download", json={"scope": "series", "redownload_mode": "upgrade"}).status_code

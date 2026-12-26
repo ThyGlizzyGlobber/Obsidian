@@ -72,6 +72,8 @@ class StoreRequests:
         requested_by_username: str | None = None,
         server_id: int | None = None,
         asks_from: int | None = None,
+        redownload_mode: str | None = None,
+        replaces_paths: list[str] | None = None,
     ) -> RequestRow:
         """The Stage 12 equivalent of `create_request` for one episode of a
         subscribed show — same table, same statuses, same watcher, per the
@@ -88,11 +90,12 @@ class StoreRequests:
             cur = self._conn.execute(
                 "INSERT INTO requests (query, tmdb_id, title, release_year, status, media_type, "
                 "show_id, season_number, episode_number, poster_path, min_resolution, "
-                "requested_by_plex_id, requested_by_username, created_at, updated_at) "
-                "VALUES (NULL, ?, ?, NULL, 'queued', 'episode', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "requested_by_plex_id, requested_by_username, redownload_mode, replaces_paths, created_at, updated_at) "
+                "VALUES (NULL, ?, ?, NULL, 'queued', 'episode', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     tmdb_id, title, show_id, season_number, episode_number, poster_path, min_resolution,
-                    requested_by_plex_id, requested_by_username, now, now,
+                    requested_by_plex_id, requested_by_username, redownload_mode,
+                    json.dumps(replaces_paths) if replaces_paths else None, now, now,
                 ),
             )
             row_id = cur.lastrowid
@@ -225,6 +228,18 @@ class StoreRequests:
             if candidate.result and candidate.result.get("organized_paths"):
                 return candidate
         return None
+
+    def latest_episode_replacements(self, show_id: int, season_number: int) -> dict[int, RequestRow]:
+        """The newest request to replace each of a season's episodes, by
+        episode number. A replacement isn't in the episode ledger until it
+        lands (the copy it replaces is), so this is how the show page sees
+        one on its way."""
+        rows = self._conn.execute(
+            "SELECT * FROM requests WHERE show_id = ? AND season_number = ? AND media_type = 'episode' "
+            "AND redownload_mode = 'overwrite' ORDER BY id ASC",
+            (show_id, season_number),
+        ).fetchall()
+        return {r["episode_number"]: RequestRow._from_row(r) for r in rows}
 
     def get_latest_request_for_show(self, show_id: int) -> RequestRow | None:
         """Most recent episode/pack request row for a subscribed show —

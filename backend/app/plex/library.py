@@ -293,3 +293,48 @@ def local_file_for_title(
                     if found.is_file():
                         return found
     return None
+
+
+def episode_file_on_any_server(
+    store, title: str, year: int | None, tmdb_id: int | None, season: int, episode: int
+) -> tuple[Path | None, str | None]:
+    """The one file Plex plays for an episode, from this app's point of
+    view, from the first server that can point at it — or None and why
+    not, in words for the page. A file that is several episodes at once
+    isn't given, and neither is one of several copies: there's no telling
+    which of those is the bad one."""
+    reason = "Obsidian can't find this episode's file."
+    for server in store.list_plex_servers():
+        client = client_from_settings(store.get_settings())
+        try:
+            item = locate_title(store, server, client, "show", title, year, tmdb_id)
+            files = client.episode_files(server.url, server.token, item["rating_key"]) if item else {}
+        except (PlexError, requests.RequestException):
+            continue
+        mine = files.get((season, episode)) or []
+        if len(mine) > 1:
+            reason = "Plex has more than one copy of this episode, so Obsidian can't tell which one to replace."
+        elif mine and any(mine[0] in others for key, others in files.items() if key != (season, episode)):
+            reason = "This file holds more than one episode, so it can't be replaced on its own."
+        elif mine:
+            path = _tv_path_from_here(mine[0])
+            if path is not None:
+                return path, None
+    return None, reason
+
+
+def _tv_path_from_here(raw: str) -> Path | None:
+    """Plex's path for an episode as this app can open it. The two may
+    mount the library at different places, so the end of the path is tried
+    under each TV folder, at least the folder and the file name together:
+    "S01E01.mkv" alone could be any show's first episode."""
+    path = Path(raw)
+    if path.is_file():
+        return path
+    parts = path.parts[1:]
+    for root in drives.library_roots("tv"):
+        for start in range(len(parts) - 1):
+            candidate = root.joinpath(*parts[start:])
+            if candidate.is_file():
+                return candidate
+    return None

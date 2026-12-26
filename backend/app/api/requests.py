@@ -26,6 +26,7 @@ from app.api.schemas import RequestOut
 from app.catalogue.tmdb import TMDBClient, TMDBError
 from app.db import NON_TERMINAL_STATUSES, PlexServerRow, RequestRow, RequestStore, SessionRow
 from app.downloads.worker import Worker
+from app.library.copies import bin_files, filed_items
 from app.matching.resolve import resolve
 from app.matching.tv_resolve import resolve_show
 from app.plex.library import local_file_for_title
@@ -323,11 +324,7 @@ def reject_current_season_copy(
     except TMDBError as exc:
         raise HTTPException(status_code=404, detail=f"tmdb_id {tmdb_id} not found") from exc
 
-    items = [
-        item
-        for item in store.get_library_items(tmdb_id, "episode")
-        if item.get("season_number") == season_number
-    ]
+    items = filed_items(store, tmdb_id, season_number)
     if not items:
         raise HTTPException(
             status_code=409,
@@ -344,11 +341,9 @@ def reject_current_season_copy(
             store.add_rejected_release(tmdb_id, Path(item["path"]).stem, item["size_bytes"])
         path = Path(item["path"])
         try:
-            path.unlink(missing_ok=True)
+            removed += bin_files(store, [path])
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"couldn't delete {path.name}: {exc}") from exc
-        store.remove_library_item(item["path"])
-        removed.append(path.name)
 
     # The episode ledger is what stops a re-request re-filing episodes it
     # thinks it already has, so it has to forget them too.

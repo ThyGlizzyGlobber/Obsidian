@@ -62,6 +62,12 @@ records the minor and major releases, and the patches worth calling out. See
   address the router gave it, and the card says what to do. The factory script stops if a
   box was set up with a fixed address, gateway or DNS server.
 
+- **Replacing one episode.** Every episode on Plex has a Replace button on its show's page.
+  "Replace it" finds a different copy and keeps the current one until the new one is
+  ready. "This copy is broken" deletes it straight away and gets another. Either way the
+  same release isn't picked again. It works for episodes Obsidian didn't add too, as long
+  as Plex can say which file it plays.
+
 ### Changed
 
 - With more than one server, replacing or deleting a copy (rejecting it, asking for
@@ -86,6 +92,10 @@ records the minor and major releases, and the patches worth calling out. See
   on iPhone.
 - Retrying an episode that ended in "No match" from the show page was refused with
   "this episode is already tracked". Retry now files a fresh request.
+- "This copy is broken" on a season that arrived as a season pack was refused with
+  "nothing filed by Obsidian". It now works for those too.
+- The episode list didn't update after adding or rejecting a season until the page was
+  reloaded.
 
 ## [1.0.0] — 2026-09-28
 

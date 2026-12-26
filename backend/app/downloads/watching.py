@@ -317,9 +317,28 @@ class DownloadWatching:
         # the add had failed instead.
         old_hash = (row.result or {}).get("replaces_torrent_hash")
         pending_hashes = [torrent_hash] + ([old_hash] if old_hash else [])
+        # A replacement someone asked for: the copy it replaces goes once
+        # this one is confirmed in place, by the same sweep a movie's
+        # does. Usually there's nothing to do — both are filed under the
+        # same name — but not when the title or the container changed, or
+        # when this app never filed the old one.
+        superseded_paths = [p for p in row.replaces_paths or [] if p != str(target_path)]
         await asyncio.to_thread(
-            self.store.mark_organized, row.id, [str(target_path)], pending_hashes, self._next_cleanup_attempt_at()
+            self.store.mark_organized,
+            row.id,
+            [str(target_path)],
+            pending_hashes,
+            self._next_cleanup_attempt_at(),
+            superseded_paths=superseded_paths,
         )
+        if row.redownload_mode == "overwrite":
+            # Only now does the ledger move on to this request. Until it
+            # landed the old copy was still the one the household had, and
+            # a replacement that never arrives must leave it that way.
+            await asyncio.to_thread(self.store.forget_show_episode, row.show_id, row.season_number, row.episode_number)
+            await asyncio.to_thread(
+                self.store.add_show_episode, row.show_id, row.season_number, row.episode_number, row.id
+            )
         await self._refresh_plex("tv", target_path, identity.title, identity.first_air_year, row.tmdb_id)
 
     async def _organize_and_complete_movie(self, row) -> None:

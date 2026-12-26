@@ -80,6 +80,11 @@ class Rechecks:
         current = await asyncio.to_thread(self.store.get_request, episode_row.request_id)
         if current is not None and current.status != "complete" and current.status not in FAILURE_STATUSES:
             return  # actively in progress, or a deliberate cancel — don't burn an attempt on it
+        live = await asyncio.to_thread(
+            self.store.find_live_request, show.tmdb_id, "episode", episode_row.season_number, episode_row.episode_number
+        )
+        if live is not None:
+            return  # someone asked for this copy to be replaced, and that's on its way
 
         identity = await asyncio.to_thread(resolve_show, show.tmdb_id, self.tmdb)
         pipeline_settings = await asyncio.to_thread(resolve_pipeline_settings, self.store)
