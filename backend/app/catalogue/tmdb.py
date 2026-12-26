@@ -257,8 +257,10 @@ class TMDBClient:
             raise TMDBError(f"TMDB {path} failed: {response.status_code} {response.text[:200]}")
         return response.json()
 
-    # -- per-query lookups. Searches are not cached; a title's own detail
-    #    is, briefly (DETAIL_TTL_SECONDS) — every page view of it asks. --
+    # -- per-query lookups. Movie searches are not cached. Show searches are,
+    #    briefly (DETAIL_TTL_SECONDS), like a title's own detail: working out
+    #    which names are a show's own (tv_resolve.py) searches for them every
+    #    time its page is viewed. --
 
     def search_movie(self, query: str, year: int | None = None) -> dict:
         params = {"query": query}
@@ -431,6 +433,7 @@ class TMDBClient:
     # -- TV (Stage 9): mirrors the movie wrappers above, same
     #    key-never-reaches-the-browser rule. --
 
+    @ttl_cache(DETAIL_TTL_SECONDS, max_entries=DETAIL_CACHE_ENTRIES)
     def search_tv(self, query: str, year: int | None = None) -> dict:
         params = {"query": query}
         if year:

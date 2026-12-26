@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from app.core import config
 from app.matching.normalize import tokenize
 from app.matching.pipeline_settings import PipelineSettings
@@ -899,3 +901,27 @@ def test_rank_candidates_unreported_swarm_is_demoted_not_discarded():
     ranked = rank_candidates([unreported_1080p, unreported_2160p])
 
     assert [r[0]["fileUrl"] for r in ranked] == ["magnet:?xt=urn:btih:UHD", "magnet:?xt=urn:btih:FHD"]
+
+
+def test_words_in_the_films_own_title_are_not_read_as_tags():
+    """Every copy of Zip Wire was turned down as a .zip, 2026-12-27."""
+    zip_wire = _movie("Zip Wire", 2026)
+    assert passes_relevance_gate("Zip.Wire.2026.1080p.WEB-DL.DDP5.1.H264", zip_wire)
+    assert passes_relevance_gate("Zip Wire (2026) [1080p] [WEBRip] [5.1]", zip_wire)
+    assert passes_relevance_gate("www.torrent - Zip.Wire.1080p.WEBRip.x265", zip_wire)
+    assert passes_relevance_gate("Cam.2018.1080p.WEB.x264", _movie("Cam", 2018))
+
+
+def test_a_tag_that_repeats_a_title_word_still_counts():
+    zip_wire = _movie("Zip Wire", 2026)
+    for name in ("Zip.Wire.2026.1080p.WEB-DL.zip", "Zip.Wire.2026.1080p.WEB-DL.exe", "Zip.Wire.2026.1080p.HDCAM"):
+        assert not passes_relevance_gate(name, zip_wire), name
+    assert not passes_relevance_gate("Cam.2018.CAM.1080p", _movie("Cam", 2018))
+    assert not passes_relevance_gate("Another.Film.2026.1080p.zip", zip_wire)
+
+
+def test_a_title_word_does_not_satisfy_the_language_rules():
+    film = _movie("The French Dispatch", 2021)
+    blocked = replace(PipelineSettings.from_config(), language_blocklist=("french",))
+    assert passes_relevance_gate("The.French.Dispatch.2021.1080p.BluRay", film, blocked)
+    assert not passes_relevance_gate("The.French.Dispatch.2021.FRENCH.1080p.BluRay", film, blocked)

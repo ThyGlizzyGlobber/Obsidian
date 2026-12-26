@@ -429,7 +429,7 @@ class ShowSchedule:
         handled, not knowing how it got that way."""
         try:
             show_data = self.tmdb.get_tv(show.tmdb_id)
-            identity = identity_from_show(show.tmdb_id, show_data)
+            identity = identity_from_show(show.tmdb_id, show_data, self.tmdb)
             latest_season = show_data.get("number_of_seasons")
         except TMDBError:
             logger.exception("show check: couldn't fetch TMDB data for show %d (%s)", show.id, show.title)

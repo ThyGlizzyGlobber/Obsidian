@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from app.catalogue.tmdb import TMDBClient
+from app.matching.pack_score import passes_season_pack_gate
 from app.matching.tv_resolve import (
     align_pack_episodes,
     find_predecessor_show,
@@ -9,6 +10,7 @@ from app.matching.tv_resolve import (
     aired_episode_numbers,
     episode_placement_lookup,
     episode_query,
+    identity_from_show,
     resolve_show,
     season_is_complete,
     season_pack_queries,
@@ -17,6 +19,7 @@ from app.matching.tv_resolve import (
     series_pack_queries,
     series_pack_query,
 )
+from app.matching.tv_score import passes_episode_relevance_gate
 
 
 def test_episode_query_builds_s_e_token():
@@ -65,16 +68,58 @@ def test_resolve_show_generates_both_sides_of_a_subtitle_split_as_variants():
     # ways to search for this show — generating only the head would have
     # missed "Discovery" entirely, the same gap that let a "Special Ops:
     # Lioness" search never try "Lioness" alone (confirmed live 2026-09-14).
-    client = TMDBClient(api_key="test-key")
-    client._get = lambda path, params=None: {
-        "id": 789,
-        "name": "Star Trek: Discovery",
-        "original_name": "Star Trek: Discovery",
-    }
+    show = {"id": 789, "name": "Special Ops: Lioness", "original_name": "Special Ops: Lioness"}
 
-    identity = resolve_show(789, client)
+    identity = identity_from_show(789, show, _FranchiseTMDB({}))
 
-    assert identity.variants == ["Star Trek: Discovery", "Star Trek", "Discovery"]
+    assert identity.variants == ["Special Ops: Lioness", "Special Ops", "Lioness"]
+
+
+def test_a_short_name_that_is_another_show_is_not_used():
+    """"Star Trek S01E01" is the 1966 show. TMDB's unrated entries don't
+    count: five shows are called "Discovery", with two votes between them."""
+    show = {"id": 67198, "name": "Star Trek: Discovery", "original_name": "Star Trek: Discovery"}
+    client = _FranchiseTMDB(
+        {},
+        {
+            "Star Trek": [{"id": 253, "name": "Star Trek", "vote_count": 1630}],
+            "Discovery": [
+                {"id": 35563, "name": "Discovery", "vote_count": 2},
+                {"id": 67198, "name": "Star Trek: Discovery", "vote_count": 2165},
+            ],
+        },
+    )
+
+    assert identity_from_show(67198, show, client).variants == ["Star Trek: Discovery", "Discovery"]
+
+
+def test_short_names_are_left_out_when_tmdb_cannot_say_whose_they_are():
+    class Down:
+        def search_tv(self, query, year=None):
+            raise RuntimeError("TMDB is down")
+
+    show = {"id": 1, "name": "Star Trek: Discovery", "original_name": "Star Trek: Discovery"}
+    assert identity_from_show(1, show, Down()).variants == ["Star Trek: Discovery"]
+
+
+def test_ted_the_animated_series_is_not_ted():
+    """Cut to "Ted", it took the live-action show's episodes, 2026-12-27.
+    Neither short name is one, so TMDB isn't even asked."""
+    client = _FranchiseTMDB({})
+    show = {"id": 291074, "name": "ted: the animated series", "original_name": "ted: the animated series"}
+    animated = identity_from_show(291074, show, client)
+    live_action = identity_from_show(201834, {"id": 201834, "name": "ted", "original_name": "ted"}, client)
+
+    assert animated.variants == ["ted: the animated series"]
+    assert client.searched == []
+    mine = "Ted.The.Animated.Series.S01E01.1080p.WEB.h264"
+    theirs = "Ted.S01E01.1080p.WEB.h264"
+    assert passes_episode_relevance_gate(mine, animated, 1, 1)
+    assert not passes_episode_relevance_gate(theirs, animated, 1, 1)
+    assert passes_episode_relevance_gate(theirs, live_action, 1, 1)
+    assert not passes_episode_relevance_gate(mine, live_action, 1, 1)
+    assert not passes_season_pack_gate("Ted.S01.1080p.WEB.h264", animated, 1)
+    assert passes_season_pack_gate("Ted.The.Animated.Series.S01.1080p.WEB.h264", animated, 1)
 
 
 def test_resolve_show_captures_first_air_year():

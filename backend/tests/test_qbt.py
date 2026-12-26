@@ -202,3 +202,17 @@ def test_torrent_files_converts_each_entry_to_a_plain_dict():
 
     assert result == [{"name": "Show.S01E01.mkv", "size": 8_000_000_000}, {"name": "Show.S01E01.nfo", "size": 1000}]
     assert all(type(r) is dict for r in result)
+
+
+def test_search_leaves_colons_out():
+    asked = []
+
+    class Listening(_SearchingClient):
+        def start(self, **kwargs):
+            asked.append(kwargs["pattern"])
+            return self
+
+    client = _searching(Listening([]))
+    client.search("ted: the animated series S01E01")
+    client.search("Re:ZERO S01E01")
+    assert asked == ["ted the animated series S01E01", "Re ZERO S01E01"]

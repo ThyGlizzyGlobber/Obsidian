@@ -48,5 +48,5 @@ def passes_episode_relevance_gate(
     return (
         matches_any_variant(tokens, identity.titles_for(season), identity.first_air_year)
         and has_episode_token(tokens, season, episode)
-        and passes_quality_filters(tokens, settings)
+        and passes_quality_filters(tokens, identity.titles_for(season), settings)
     )
