@@ -109,6 +109,12 @@ class Searching:
             return
 
         summary = result_summary(result)
+        # Kept across the new search, which replaces the stored result: it's
+        # what STALL_MAX_ATTEMPTS counts, and dropping it here started every
+        # attempt again from one, so the limit was never reached.
+        stall_attempts = (row.result or {}).get("stall_attempts")
+        if stall_attempts:
+            summary["stall_attempts"] = stall_attempts
         logger.info(
             "request %d (%s) pipeline result=%s variant=%r candidates=%d %s",
             request_id,

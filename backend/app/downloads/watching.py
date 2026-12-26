@@ -67,6 +67,33 @@ def _stalled_with_dead_swarm(info: dict) -> bool:
     return (time.time() - added_on) >= config.STALL_GRACE_SECONDS
 
 
+# What qBittorrent calls a torrent that is running but getting nothing. One
+# that's queued, stopped, checking or moving hasn't been given its chance.
+_WAITING_FOR_PEERS = {"stalledDL", "metaDL", "forcedMetaDL"}
+
+
+def _worth_asking_the_trackers(info: dict, result: dict) -> bool:
+    """Whether a download that hasn't started is old enough to ask its
+    trackers about, and could be given up without costing the request
+    anything.
+
+    That last part is why this can be so much quicker than
+    _stalled_with_dead_swarm. A tracker can miss a seed that DHT turns up
+    later, so the only copy there is, or the last attempt a request gets,
+    keeps the full STALL_GRACE_SECONDS."""
+    if (info.get("progress") or 0) > 0 or (info.get("num_seeds") or 0) > 0:
+        return False
+    if info.get("state") not in _WAITING_FOR_PEERS:
+        return False
+    if (result.get("candidates_considered") or 0) < 2:
+        return False
+    if int(result.get("stall_attempts") or 1) >= config.STALL_MAX_ATTEMPTS:
+        return False
+    # Time spent running, not since it was added: a torrent that waited an
+    # hour behind others has only just begun looking.
+    return (info.get("time_active") or 0) >= config.NO_SEEDS_GRACE_SECONDS
+
+
 class DownloadWatching:
     """Mixed into Worker (worker.py), whose state these methods share."""
 
@@ -136,6 +163,14 @@ class DownloadWatching:
         for server in servers:
             self._audio_nudges.add(task := asyncio.create_task(_nudge(server)))
             task.add_done_callback(self._audio_nudges.discard)
+
+    async def _nobody_is_seeding(self, row, torrent_hash: str, info: dict) -> bool:
+        """Whether the trackers say a download that hasn't started has no
+        seeds at all, whatever the search result claimed. `None` (no tracker
+        has answered) isn't a no."""
+        if not _worth_asking_the_trackers(info, row.result or {}):
+            return False
+        return await asyncio.to_thread(self.qbt.tracker_seeds, torrent_hash) == 0
 
     async def _retry_stalled_download(self, row, torrent_hash: str) -> None:
         """Abandon a pick whose swarm never showed up, and search again
@@ -229,7 +264,7 @@ class DownloadWatching:
                     )
                     logger.info("request %d (%s) downloading -> cancelled (%s)", row.id, row.title, message)
                     await asyncio.to_thread(self.store.update_status, row.id, "cancelled", error_message=message)
-            elif _stalled_with_dead_swarm(info):
+            elif _stalled_with_dead_swarm(info) or await self._nobody_is_seeding(row, torrent_hash, info):
                 await self._retry_stalled_download(row, torrent_hash)
             elif info.get("progress", 0) >= 1:
                 if row.media_type == "episode":

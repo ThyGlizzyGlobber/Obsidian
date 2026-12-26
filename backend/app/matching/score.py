@@ -230,6 +230,38 @@ def passes_resolution_floor(tokens: list[str], min_resolution: str) -> bool:
     return _resolution_score(tokens) >= _resolution_floor_tier(min_resolution)
 
 
+# How Russian release groups tag the audio, always straight after the year
+# (or a show's season) and before the source: "Daddys Home 2 2017 D BDRip
+# 1080p ExKinoRay" is the cinema dub, "2017 Lic BDRip" the licensed disc's.
+_RUSSIAN_AUDIO_TAGS = {"d", "lic"}
+_BEFORE_AUDIO_TAG_RE = re.compile(r"^((19|20)\d{2}|s\d{1,2}(e\d{1,3})?|e\d{1,3})$")
+_AFTER_AUDIO_TAG_RE = re.compile(
+    r"^(bdrip|bdremux|bluray|brrip|remux|uhd|web|webrip|webdl|webdlrip|hdrip|hdtv|hdtvrip|dvdrip|dvd|\d{3,4}p)$"
+)
+# Said by a release that carries the original audio as well as the dub.
+_OTHER_AUDIO_WORDS = {"eng", "english", "multi", "dual", "original"}
+
+
+def is_russian_dub(tokens: list[str]) -> bool:
+    """True when a release tags itself as a Russian dub and doesn't say it
+    has any other audio.
+
+    The tag is a bare letter, so it only counts exactly where these groups
+    put it, between the year and the source. "Vitamin D 2017 BDRip" and
+    "D-War 2007 BluRay" have the letter in the title and nowhere else."""
+    if _OTHER_AUDIO_WORDS & set(tokens):
+        return False
+    return any(
+        tag in _RUSSIAN_AUDIO_TAGS and _BEFORE_AUDIO_TAG_RE.match(before) and _AFTER_AUDIO_TAG_RE.match(after)
+        for before, tag, after in zip(tokens, tokens[1:], tokens[2:])
+    )
+
+
+def _wants_russian(settings: PipelineSettings) -> bool:
+    asked_for = {normalize_text(x) for x in (*settings.language_allowlist, *settings.language_required)}
+    return settings.preferred_audio_language == "ru" or bool(asked_for & {"russian", "rus"})
+
+
 def passes_language_filter(
     tokens: list[str],
     allowlist: tuple[str, ...],
@@ -243,6 +275,9 @@ def passes_language_filter(
     reused unchanged by tv_score.py (Stage 10) and pack_score.py
     (Stage 13) — a release's language tags mean the same thing whether
     it's a movie, an episode, or a pack."""
+    if is_russian_dub(tokens):
+        # Says so in its own shorthand; Settings lists it as "Russian".
+        tokens = [*tokens, "russian", "rus"]
     if any(normalize_text(blocked) in tokens for blocked in blocklist):
         return False
     if required and not all(normalize_text(req) in tokens for req in required):
@@ -475,6 +510,8 @@ class Score:
     composite: int
     size_bytes: int
     seeders: int
+    # A dub in a language the household hasn't asked for (is_russian_dub).
+    unwanted_dub: bool = False
 
     @property
     def sort_key(self) -> tuple:
@@ -504,7 +541,11 @@ class Score:
         # as trivial as a bundled sample file, which shouldn't outweigh
         # anything above it.
         seeders_known = 1 if self.seeders >= 0 else 0
-        return (seeders_known, self.composite, self.seeders, self.size_bytes)
+        # A dub nobody asked for comes after everything, a healthy swarm
+        # included: it isn't a worse copy of what was wanted, it's one the
+        # household can't follow. Ranked last rather than refused, because
+        # the tag is only a letter in a name.
+        return (not self.unwanted_dub, seeders_known, self.composite, self.seeders, self.size_bytes)
 
 
 def _best_tier(tokens: list[str], tiers: tuple) -> int:
@@ -523,7 +564,8 @@ def _seeder_score(seeders: int) -> int:
     return 0
 
 
-def score_candidate(result: dict) -> Score:
+def score_candidate(result: dict, settings: PipelineSettings | None = None) -> Score:
+    settings = settings or PipelineSettings.from_config()
     tokens = tokenize(result.get("fileName", ""))
     resolution_score = _resolution_score(tokens)
     source_score = _best_tier(tokens, config.SOURCE_TIERS)
@@ -549,11 +591,12 @@ def score_candidate(result: dict) -> Score:
         composite=composite,
         size_bytes=max(size, 0),
         seeders=seeders,
+        unwanted_dub=is_russian_dub(tokens) and not _wants_russian(settings),
     )
 
 
-def rank_candidates(results: list[dict]) -> list[tuple[dict, Score]]:
+def rank_candidates(results: list[dict], settings: PipelineSettings | None = None) -> list[tuple[dict, Score]]:
     """Every candidate paired with its score, best first."""
-    scored = [(r, score_candidate(r)) for r in results]
+    scored = [(r, score_candidate(r, settings)) for r in results]
     scored.sort(key=lambda pair: pair[1].sort_key, reverse=True)
     return scored

@@ -94,6 +94,13 @@ records the minor and major releases, and the patches worth calling out. See
 - "Ted: The Animated Series" was mixed up with "Ted": it could download the other show's
   episodes, or count them as already here. The same went for any show whose shortened name
   is a different show, such as "Star Trek: Discovery" and "Star Trek".
+- A copy could be picked because a site said plenty of people were sharing it when nobody
+  was, and then sit at 0% for half an hour. Obsidian now checks within a couple of minutes
+  and moves on to the next copy if there is one.
+- After three copies in a row that never start, a request now stops and says so, as it was
+  always meant to. It used to lose count and keep going.
+- Russian-dubbed copies marked only with a "D" or "Lic" were treated like any other. They
+  now come last, unless Russian is one of your languages in Settings.
 
 - Downloads didn't start if qBittorrent came up after Obsidian, as it does on a cold start
   with qBittorrent waiting on its VPN, until Obsidian was restarted. Obsidian now keeps

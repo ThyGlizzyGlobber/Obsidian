@@ -13,6 +13,9 @@ from app.core import config
 # The first WebAPI whose torrents/add takes a `downloader` (qBittorrent 5.2).
 _PLUGIN_DOWNLOAD_API = (2, 13, 1)
 
+# torrents/trackers' `status` for one that has been contacted and answered.
+_TRACKER_WORKING = 2
+
 
 class QBTError(RuntimeError):
     pass
@@ -182,6 +185,26 @@ class QBTClient:
             return {}
         results = self._client.torrents_info(torrent_hashes=list(torrent_hashes))
         return {t.hash.lower(): dict(t) for t in results}
+
+    def tracker_seeds(self, torrent_hash: str) -> int | None:
+        """The most seeds any one tracker says this torrent has, or `None`
+        when none has answered yet — which says nothing about the swarm: the
+        VPN may be down, or the torrent still queued.
+
+        `torrents_info`'s own `num_complete` can't be used for this, since it
+        reads 0 both for "no seeds" and for "nobody has said". The DHT, PeX
+        and LSD rows qBittorrent lists alongside the trackers only count
+        peers already connected, so they're left out."""
+        try:
+            trackers = self._client.torrents_trackers(torrent_hash=torrent_hash)
+        except qbittorrentapi.NotFound404Error:
+            return None  # removed since the caller last looked
+        answers = [
+            t["num_seeds"]
+            for t in trackers
+            if not t["url"].startswith("** [") and t["status"] == _TRACKER_WORKING and t["num_seeds"] >= 0
+        ]
+        return max(answers, default=None)
 
     def torrent_files(self, torrent_hash: str) -> list[dict]:
         """A completed (or in-progress) torrent's file list — name (relative
