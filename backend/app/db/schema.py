@@ -52,6 +52,7 @@ class StoreSchema:
             self._ensure_column("requests", "requested_by_username", "requested_by_username TEXT")
             # Frontend migration Part K2 — see RequestRow's own comment.
             self._ensure_column("requests", "redownload_mode", "redownload_mode TEXT")
+            self._ensure_column("requests", "replaces_paths", "replaces_paths TEXT")
             # Frontend migration Part J1/J2 — see RequestRow's own comments.
             self._ensure_column("requests", "poster_path", "poster_path TEXT")
             self._ensure_column("requests", "download_progress", "download_progress REAL")

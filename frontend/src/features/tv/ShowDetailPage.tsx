@@ -147,7 +147,7 @@ export default function ShowDetailPage() {
         redownload_mode: redownloadMode ?? null,
       })
       queryClient.invalidateQueries({ queryKey: ['requests'] })
-      queryClient.invalidateQueries({ queryKey: ['episodes', tmdbId] })
+      queryClient.invalidateQueries({ queryKey: ['tv-episodes', tmdbId] })
       // Re-read: a whole-series add on a returning show also follows it.
       const shows = await listShows()
       setSubscription(shows.find((s) => s.tmdb_id === tmdbId) ?? null)
@@ -473,7 +473,7 @@ export default function ShowDetailPage() {
               setBulkBusyKey(null)
               return
             }
-            queryClient.invalidateQueries({ queryKey: ['episodes', tmdbId] })
+            queryClient.invalidateQueries({ queryKey: ['tv-episodes', tmdbId] })
             runBulkDownload(pendingBulk.scope, pendingBulk.seasonNumber, key)
             return
           }

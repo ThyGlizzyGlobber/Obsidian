@@ -12,6 +12,7 @@ import pytest
 from app.core import config
 from app.db import RequestStore, ShowEpisodeRow
 from app.downloads.tv_settings import TVScheduleSettings
+from app.downloads.tv_settings import resolve_tv_settings
 from app.downloads.worker import Worker
 from app.matching.tv_resolve import resolve_show
 from app.qbittorrent.client import QBTError
@@ -2313,6 +2314,90 @@ def test_organize_and_complete_episode_cleans_up_superseded_torrent(tmp_path, mo
 
     assert store.get_request(row.id).status == "complete"
     assert ("aaaa", True) in qbt.deleted
+
+
+def test_a_replaced_episode_takes_over_the_ledger_and_deletes_the_old_file(tmp_path, monkeypatch):
+    """"Replace it": the old copy is the ledger's until the new one is
+    filed, and is deleted only once that's confirmed in place."""
+    monkeypatch.setattr(config, "TV_LIBRARY_ROOT", tmp_path / "library")
+    source = tmp_path / "downloads" / "Lanterns.S01E01.mkv"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"data")
+    old_file = tmp_path / "library" / "Lanterns" / "lanterns.101.avi"
+    old_file.parent.mkdir(parents=True)
+    old_file.write_bytes(b"old")
+
+    store = RequestStore(":memory:")
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    old = store.create_episode_request(95350, show.id, "Lanterns", 1, 1)
+    store.update_status(old.id, "complete")
+    store.add_show_episode(show.id, 1, 1, old.id)
+    row = store.create_episode_request(
+        95350, show.id, "Lanterns", 1, 1, redownload_mode="overwrite", replaces_paths=[str(old_file)]
+    )
+    store.update_status(row.id, "downloading", result={"torrent_hash": "bbbb"})
+    assert store.list_show_episodes(show.id)[0].request_id == old.id
+    qbt = FakeQBTClient(
+        torrent_states={"bbbb": {"progress": 1.0, "save_path": str(source.parent)}},
+        torrent_files={"bbbb": [{"name": source.name, "size": 4}]},
+    )
+    worker = Worker(store, FakeTMDBClient(), qbt)
+
+    asyncio.run(worker._check_downloading())
+
+    done = store.get_request(row.id)
+    assert done.status == "complete"
+    assert old_file.exists()
+    [ledger] = store.list_show_episodes(show.id)
+    assert ledger.request_id == row.id
+
+    asyncio.run(worker._attempt_source_cleanup(done))
+    assert not old_file.exists()
+    assert Path(done.result["organized_paths"][0]).exists()
+
+
+def test_a_replacement_filed_under_the_same_name_isnt_deleted_as_the_old_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "TV_LIBRARY_ROOT", tmp_path / "library")
+    source = tmp_path / "downloads" / "Lanterns.S01E01.mkv"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"new")
+    store = RequestStore(":memory:")
+    worker = Worker(
+        store,
+        FakeTMDBClient(),
+        FakeQBTClient(
+            torrent_states={"bbbb": {"progress": 1.0, "save_path": str(source.parent)}},
+            torrent_files={"bbbb": [{"name": source.name, "size": 4}]},
+        ),
+    )
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    first = store.create_episode_request(95350, show.id, "Lanterns", 1, 1)
+    store.update_status(first.id, "downloading", result={"torrent_hash": "bbbb"})
+    asyncio.run(worker._check_downloading())
+    [filed] = store.get_request(first.id).result["organized_paths"]
+    row = store.create_episode_request(95350, show.id, "Lanterns", 1, 1, redownload_mode="overwrite", replaces_paths=[filed])
+    store.update_status(row.id, "downloading", result={"torrent_hash": "bbbb"})
+
+    asyncio.run(worker._check_downloading())
+    asyncio.run(worker._attempt_source_cleanup(store.get_request(row.id)))
+
+    assert not store.get_request(row.id).result.get("superseded_paths")
+    assert Path(filed).read_bytes() == b"new"
+
+
+def test_an_episode_being_replaced_isnt_rechecked_at_the_same_time():
+    store = RequestStore(":memory:")
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    old = store.create_episode_request(95350, show.id, "Lanterns", 1, 1)
+    store.update_status(old.id, "complete")
+    store.add_show_episode(show.id, 1, 1, old.id)
+    store.create_episode_request(95350, show.id, "Lanterns", 1, 1, redownload_mode="overwrite")
+    worker = Worker(store, FakeTMDBClient(), FakeQBTClient())
+    [ledger] = store.list_show_episodes(show.id)
+
+    asyncio.run(worker._recheck_episode(show, ledger, resolve_tv_settings(store)))
+
+    assert store.list_show_episodes(show.id)[0].recheck_count == 0
 
 
 def test_organize_and_complete_episode_skips_cleanup_when_superseded_torrent_already_gone(tmp_path, monkeypatch):

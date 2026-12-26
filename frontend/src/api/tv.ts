@@ -59,3 +59,15 @@ export function getSeasonEpisodes(tmdbId: number, seasonNumber: number) {
 export function requestEpisode(tmdbId: number, seasonNumber: number, episodeNumber: number) {
   return request<RequestOut>(`/api/tv/${tmdbId}/episodes/${seasonNumber}/${episodeNumber}`, { method: 'POST' })
 }
+
+/** Whether the copy of an episode on Plex can be replaced from here, and
+ *  if not, why. Asked when the dialog opens. */
+export function getEpisodeCopy(tmdbId: number, seasonNumber: number, episodeNumber: number) {
+  return request<{ available: boolean; reason: string | null }>(`/api/tv/${tmdbId}/episodes/${seasonNumber}/${episodeNumber}/copy`)
+}
+
+/** Get a different copy of an episode on Plex. `broken` deletes the
+ *  current one now; otherwise it stays until the new one is ready. */
+export function replaceEpisode(tmdbId: number, seasonNumber: number, episodeNumber: number, broken: boolean) {
+  return postJson<RequestOut>(`/api/tv/${tmdbId}/episodes/${seasonNumber}/${episodeNumber}/replace`, { broken })
+}

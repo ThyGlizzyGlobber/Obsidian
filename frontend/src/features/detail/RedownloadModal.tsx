@@ -17,6 +17,8 @@ export default function RedownloadModal({
   targetLabel,
   trackedAvailable,
   canReject = false,
+  canKeepBoth = true,
+  unavailableNote,
   onChoose,
   onClose,
 }: {
@@ -25,12 +27,18 @@ export default function RedownloadModal({
   trackedAvailable: boolean
   /* Offer "This copy is broken" (movies: one file, one release to rule out). */
   canReject?: boolean
+  /* Off for an episode: both copies would be filed under the same name. */
+  canKeepBoth?: boolean
+  /* Why replacing isn't offered, when it isn't simply that Obsidian didn't add the file. */
+  unavailableNote?: string
   onChoose: (mode: RedownloadChoice) => void
   onClose: () => void
 }) {
   const [confirming, setConfirming] = useState<'overwrite' | 'reject' | null>(null)
 
   if (!open) return null
+
+  const unavailable = unavailableNote ?? "Not available. Obsidian didn't add this file."
 
   function close() {
     setConfirming(null)
@@ -70,31 +78,33 @@ export default function RedownloadModal({
       <h2 id="redownload-title" className="redownload-title">Already on Plex</h2>
       <p className="redownload-body">{targetLabel} is already on Plex. What would you like to do?</p>
       <div className="redownload-actions">
-        <button className="redownload-option" onClick={() => onChoose('upgrade')}>
-          Find a better version
-          <span className="redownload-option-sub">Search again and keep both copies.</span>
-        </button>
+        {canKeepBoth && (
+          <button className="redownload-option" onClick={() => onChoose('upgrade')}>
+            Find a better version
+            <span className="redownload-option-sub">Search again and keep both copies.</span>
+          </button>
+        )}
         <button
           className="redownload-option"
           disabled={!trackedAvailable}
-          title={trackedAvailable ? undefined : "Obsidian didn't add this file, so it won't delete it."}
+          title={trackedAvailable ? undefined : (unavailableNote ?? "Obsidian didn't add this file, so it won't delete it.")}
           onClick={() => setConfirming('overwrite')}
         >
           Replace it
           <span className="redownload-option-sub">
-            {trackedAvailable ? 'Delete the current copy when the new one is ready.' : "Not available. Obsidian didn't add this file."}
+            {trackedAvailable ? 'Delete the current copy when the new one is ready.' : unavailable}
           </span>
         </button>
         {canReject && (
         <button
           className="redownload-option"
           disabled={!trackedAvailable}
-          title={trackedAvailable ? undefined : "Obsidian didn't add this file, so it can't rule it out."}
+          title={trackedAvailable ? undefined : (unavailableNote ?? "Obsidian didn't add this file, so it can't rule it out.")}
           onClick={() => setConfirming('reject')}
         >
           This copy is broken
           <span className="redownload-option-sub">
-            {trackedAvailable ? 'Bad audio, wrong cut, won\'t play: bin it and never pick this release again.' : "Not available. Obsidian didn't add this file."}
+            {trackedAvailable ? 'Bad audio, wrong cut, won\'t play: bin it and never pick this release again.' : unavailable}
           </span>
         </button>
         )}

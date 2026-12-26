@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getSeasonEpisodes, requestEpisode } from '../../api/tv'
+import { getEpisodeCopy, getSeasonEpisodes, replaceEpisode, requestEpisode } from '../../api/tv'
 import { stillUrl } from '../../lib/tmdbImage'
 import { statusMeta } from '../../lib/status'
 import { REGION_TIMEZONE } from '../../lib/regions'
@@ -11,11 +11,15 @@ import Img from '../../components/ui/Img'
 import { Skel, SkelText } from '../../components/ui/Skeleton'
 // Pills drawn here rather than through StatusPill, so its styles come in by hand.
 import '../../components/ui/StatusPill.css'
+import RedownloadModal from '../detail/RedownloadModal'
 import type { EpisodeStatus } from '../../types/features'
 
 // One season's episodes with what the household has of each (the
 // reference's episode rows): in Plex, requested (live status), failed,
-// unaired, or missing — the last with a per-episode Request button.
+// unaired, or missing — the last with a per-episode Request button. One
+// that's in Plex can be replaced, for the copy that won't play or is wrong.
+
+const episodeCode = (season: number, episode: number) => `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`
 
 /** "Airs today | 12:00 pm" while the release moment is still ahead,
  *  null once it has passed. TVmaze gives the moment in UTC; it's shown
@@ -79,7 +83,7 @@ function EpisodeAction({ tmdbId, season, ep, onDone }: { tmdbId: number; season:
       await requestEpisode(tmdbId, season, ep.episode_number)
       onDone()
       setPhase('idle')
-      toast({ tone: 'info', title: `Adding S${String(season).padStart(2, '0')}E${String(ep.episode_number).padStart(2, '0')} to Plex`, body: ep.name || 'Looking for the best copy now' })
+      toast({ tone: 'info', title: `Adding ${episodeCode(season, ep.episode_number)} to Plex`, body: ep.name || 'Looking for the best copy now' })
     } catch (err) {
       setPhase('error')
       toast({ tone: 'error', title: "Couldn't request that episode", body: errorText(err) })
@@ -90,6 +94,58 @@ function EpisodeAction({ tmdbId, season, ep, onDone }: { tmdbId: number; season:
       <Icon name={phase === 'busy' ? 'loader' : phase === 'error' ? 'alert-circle' : ep.state === 'failed' ? 'refresh' : 'plus'} />
       {phase === 'busy' ? 'Adding…' : phase === 'error' ? 'Try again' : ep.state === 'failed' ? 'Retry' : 'Add to Plex'}
     </button>
+  )
+}
+
+/** Replace on an episode that's on Plex: get a different copy, keeping
+ *  the current one until then, or bin it now as broken. */
+function EpisodeReplace({ tmdbId, season, ep, onDone }: { tmdbId: number; season: number; ep: EpisodeStatus; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const { toast } = useToast()
+  const code = episodeCode(season, ep.episode_number)
+  const copy = useQuery({
+    queryKey: ['episode-copy', tmdbId, season, ep.episode_number],
+    queryFn: () => getEpisodeCopy(tmdbId, season, ep.episode_number),
+    enabled: open,
+    // Which file it is changes with every replacement.
+    gcTime: 0,
+  })
+  async function act(broken: boolean) {
+    setOpen(false)
+    setBusy(true)
+    try {
+      await replaceEpisode(tmdbId, season, ep.episode_number, broken)
+      onDone()
+      toast({
+        tone: 'info',
+        title: `Looking for a different copy of ${code}`,
+        body: broken ? 'The broken copy has been deleted.' : 'The current copy stays on Plex until the new one is ready.',
+      })
+    } catch (err) {
+      toast({ tone: 'error', title: "Couldn't replace that episode", body: errorText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button className="episode-request-btn quiet" disabled={busy} aria-label={`Replace ${code}`} onClick={() => setOpen(true)}>
+        <Icon name={busy ? 'loader' : 'refresh'} />
+        {busy ? 'Replacing…' : 'Replace'}
+      </button>
+      {ep.replace_failed && <small className="episode-note">No different copy found. You still have this one.</small>}
+      <RedownloadModal
+        open={open}
+        targetLabel={ep.name ? `${code} “${ep.name}”` : code}
+        trackedAvailable={!!copy.data?.available}
+        canReject
+        canKeepBoth={false}
+        unavailableNote={copy.isPending ? 'Checking this copy…' : (copy.data?.reason ?? "Couldn't check this copy. Try again in a moment.")}
+        onClose={() => setOpen(false)}
+        onChoose={(mode) => act(mode === 'reject')}
+      />
+    </>
   )
 }
 
@@ -135,7 +191,11 @@ export default function EpisodeList({ tmdbId, season }: { tmdbId: number; season
               <small>{ep.runtime ? `${ep.runtime} min` : ep.air_date ? ep.air_date.slice(0, 4) : ''}</small>
             </div>
             <div className="episode-action">
-              <EpisodeAction tmdbId={tmdbId} season={season} ep={ep} onDone={refresh} />
+              {ep.state === 'in_plex' ? (
+                <EpisodeReplace tmdbId={tmdbId} season={season} ep={ep} onDone={refresh} />
+              ) : (
+                <EpisodeAction tmdbId={tmdbId} season={season} ep={ep} onDone={refresh} />
+              )}
             </div>
           </div>
         ))}

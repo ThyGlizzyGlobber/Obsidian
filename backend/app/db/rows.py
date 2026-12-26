@@ -80,6 +80,10 @@ class RequestRow:
     # (DOWNLOAD_POLL_INTERVAL_SECONDS) while status == "downloading".
     # NULL before the first poll, and for any row never in that status.
     download_progress: float | None = None
+    # The files an episode's "Replace it" is replacing, settled when it was
+    # asked for: they're deleted once this request's own copy is in place.
+    # Kept outside `result`, which each search and add writes afresh.
+    replaces_paths: list[str] | None = None
 
     @classmethod
     def _from_row(cls, row: sqlite3.Row) -> "RequestRow":
@@ -107,6 +111,7 @@ class RequestRow:
             redownload_mode=row["redownload_mode"],
             poster_path=row["poster_path"],
             download_progress=row["download_progress"],
+            replaces_paths=json.loads(row["replaces_paths"]) if row["replaces_paths"] else None,
         )
 
 

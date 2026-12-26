@@ -374,7 +374,13 @@ class PlexClient:
 
     def show_episodes(self, server_url: str, server_token: str, rating_key: str) -> set[tuple[int, int]]:
         """Every episode the server holds for a show, as (season, episode)
-        pairs — Plex's `allLeaves` listing, `parentIndex`/`index`."""
+        pairs."""
+        return set(self.episode_files(server_url, server_token, rating_key))
+
+    def episode_files(self, server_url: str, server_token: str, rating_key: str) -> dict[tuple[int, int], list[str]]:
+        """The file paths behind every episode the server holds for a
+        show, as Plex sees them, by (season, episode) — Plex's `allLeaves`
+        listing, `parentIndex`/`index`."""
         response = self.session.get(
             f"{server_url}/library/metadata/{rating_key}/allLeaves",
             headers={"Accept": "application/json", "X-Plex-Token": server_token},
@@ -382,11 +388,14 @@ class PlexClient:
         )
         if not response.ok:
             raise PlexError(f"Plex episode listing failed: {response.status_code}")
-        out: set[tuple[int, int]] = set()
+        out: dict[tuple[int, int], list[str]] = {}
         for item in response.json().get("MediaContainer", {}).get("Metadata", []) or []:
             season, episode = item.get("parentIndex"), item.get("index")
-            if season is not None and episode is not None:
-                out.add((int(season), int(episode)))
+            if season is None or episode is None:
+                continue
+            files = out.setdefault((int(season), int(episode)), [])
+            for media in item.get("Media", []) or []:
+                files.extend(part["file"] for part in media.get("Part", []) or [] if part.get("file"))
         return out
 
     def sections(self, server_url: str, server_token: str) -> list[dict]:

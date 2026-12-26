@@ -8,10 +8,12 @@ from pydantic import BaseModel, field_validator, model_validator
 
 from app.api.deps import (
     ensure_can_replace_copies,
+    get_qbt,
     get_store,
     get_tmdb,
     get_worker,
     logger,
+    require_can_replace_copies,
     require_can_request,
     require_session_server,
     router,
@@ -21,6 +23,7 @@ from app.catalogue.tmdb import TMDBClient, TMDBError
 from app.catalogue.tvmaze import TVMazeClient, season_airstamps
 from app.db import (
     FAILED_OR_CANCELLED_STATUSES,
+    FAILURE_STATUSES,
     NON_TERMINAL_STATUSES,
     PlexServerRow,
     RequestRow,
@@ -30,8 +33,10 @@ from app.db import (
 )
 from app.downloads.tv_settings import resolve_tv_settings
 from app.downloads.worker import Worker
+from app.library.copies import bin_files, episode_copies, rule_out, single_episode_torrents
 from app.library.filing import find_existing_episode_files
 from app.matching.tv_resolve import ShowIdentity, episode_is_released, resolve_show
+from app.qbittorrent.client import QBTClient
 
 
 class SubscribeShowRequest(BaseModel):
@@ -302,6 +307,10 @@ def get_season_episodes(
     request, with its status/progress), `failed` (the last attempt ended
     badly), `unaired`, or `missing`. Backs the show page's episode list.
 
+    An episode being replaced is `requested` too, with `replacing` set
+    while the copy it has stays watchable. `replace_failed` marks one
+    whose last replacement came to nothing, so it still has the old copy.
+
     What a season has is the same from every server — it's one library —
     but `request_id` is only given for a request this server can open."""
     try:
@@ -311,7 +320,9 @@ def get_season_episodes(
     show = store.get_show_by_tmdb_id(tmdb_id)
     per_episode: dict[int, RequestRow] = {}
     covering_packs: list[RequestRow] = []
+    replacements: dict[int, RequestRow] = {}
     if show is not None:
+        replacements = store.latest_episode_replacements(show.id, season_number)
         ledgers = [ledger for ledger in store.list_show_episodes(show.id) if ledger.season_number == season_number]
         rows_by_id = store.get_requests(ledger.request_id for ledger in ledgers)
         for ledger in ledgers:
@@ -345,7 +356,17 @@ def get_season_episodes(
         row = per_episode.get(number)
         air_date = ep.get("air_date")
         state, status, progress, request_id = "missing", None, None, None
-        if row is not None and row.status == "complete":
+        # Newer than the ledger's own request, it is about a copy the
+        # household still has; the same request, and the old copy was binned.
+        replacement = replacements.get(number)
+        keeps_copy = replacement is not None and (row is None or replacement.id > row.id)
+        replacing = False
+        if replacement is not None and replacement.status in NON_TERMINAL_STATUSES:
+            state, status, progress, request_id = (
+                "requested", replacement.status, replacement.download_progress, replacement.id
+            )
+            replacing = keeps_copy
+        elif row is not None and row.status == "complete":
             state, status, request_id = "in_plex", row.status, row.id
         elif number in on_disk:
             state = "in_plex"
@@ -379,15 +400,55 @@ def get_season_episodes(
                 "status": status,
                 "download_progress": progress,
                 "request_id": request_id,
+                "replacing": replacing,
+                "replace_failed": state == "in_plex" and keeps_copy and replacement.status in FAILURE_STATUSES,
             }
         )
     visible = store.visible_request_ids(server.id, (e["request_id"] for e in out if e["request_id"] is not None))
     for e in out:
         if e["request_id"] not in visible:
             e["request_id"] = None
-    in_plex = sum(1 for e in out if e["state"] == "in_plex")
+    in_plex = sum(1 for e in out if e["state"] == "in_plex" or e["replacing"])
     aired = sum(1 for e in out if e["state"] != "unaired")
     return {"season_number": season_number, "episodes": out, "in_plex": in_plex, "aired": aired}
+
+
+def _refuse_inside_air_buffer(
+    store: RequestStore,
+    tmdb: TMDBClient,
+    tmdb_id: int,
+    season_number: int,
+    episode_number: int,
+    identity: ShowIdentity | None = None,
+) -> None:
+    """The air buffer is a safety setting, not a scheduling preference: it
+    exists because the hours right after an air_date rolls over are when
+    fake and empty releases get uploaded to catch automated tools
+    searching too early. Enforcing it only in the worker left asking for
+    one episode as a way around it — and the show page was offering the
+    button."""
+    buffer_hours = resolve_tv_settings(store).episode_air_buffer_hours
+    if not buffer_hours:
+        return
+    try:
+        episodes = tmdb.get_tv_season(tmdb_id, season_number)
+    except TMDBError:
+        episodes = []
+    air_date = next((e.get("air_date") for e in episodes if e.get("episode_number") == episode_number), None)
+    if identity is None:
+        try:
+            identity = resolve_show(tmdb_id, tmdb)
+        except TMDBError:
+            pass
+    stamps = _season_airstamps_for(identity, season_number)
+    if air_date and not episode_is_released(air_date, stamps.get(episode_number), buffer_hours=buffer_hours):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"this episode aired too recently — it's held for {buffer_hours:g}h after its air date "
+                "so a real release has time to appear (Settings › TV scheduling)"
+            ),
+        )
 
 
 @router.post("/api/tv/{tmdb_id}/episodes/{season_number}/{episode_number}", status_code=201)
@@ -424,34 +485,7 @@ def request_episode(
         store.add_request_ask(live.id, server.id, session.plex_user_id, session.username)
         return RequestOut.from_row(store.get_request_for_server(live.id, server.id))
 
-    # The air buffer is a safety setting, not a scheduling preference: it
-    # exists because the hours right after an air_date rolls over are when
-    # fake and empty releases get uploaded to catch automated tools
-    # searching too early. Enforcing it only in the worker left this route
-    # as a way around it — and the show page was offering the button.
-    buffer_hours = resolve_tv_settings(store).episode_air_buffer_hours
-    if buffer_hours:
-        try:
-            episodes = tmdb.get_tv_season(tmdb_id, season_number)
-        except TMDBError:
-            episodes = []
-        air_date = next(
-            (e.get("air_date") for e in episodes if e.get("episode_number") == episode_number), None
-        )
-        if identity is None:
-            try:
-                identity = resolve_show(tmdb_id, tmdb)
-            except TMDBError:
-                pass
-        stamps = _season_airstamps_for(identity, season_number)
-        if air_date and not episode_is_released(air_date, stamps.get(episode_number), buffer_hours=buffer_hours):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"this episode aired too recently — it's held for {buffer_hours:g}h after its air date "
-                    "so a real release has time to appear (Settings › TV scheduling)"
-                ),
-            )
+    _refuse_inside_air_buffer(store, tmdb, tmdb_id, season_number, episode_number, identity)
 
     row = store.create_episode_request(
         tmdb_id=show.tmdb_id,
@@ -467,6 +501,122 @@ def request_episode(
     store.add_show_episode(show.id, season_number, episode_number, row.id)
     logger.info(
         "episode request %d: %s S%02dE%02d by %s", row.id, show.title, season_number, episode_number, session.username
+    )
+    worker.enqueue(row.id)
+    return RequestOut.from_row(store.get_request_for_server(row.id, server.id))
+
+
+# -- Replacing one episode that is already on Plex. The season-wide "This
+#    copy is broken" (api/requests.py) is for a fault in a whole pack; this
+#    is for the one episode that won't play, is the wrong cut, or stopped
+#    halfway through downloading. --
+
+
+class ReplaceEpisodeRequest(BaseModel):
+    # "This copy is broken": delete it now, rather than keep it to watch
+    # until the new one is ready.
+    broken: bool = False
+
+
+def _identity_or_404(tmdb_id: int, tmdb: TMDBClient) -> ShowIdentity:
+    try:
+        return resolve_show(tmdb_id, tmdb)
+    except TMDBError as exc:
+        raise HTTPException(status_code=404, detail=f"tmdb_id {tmdb_id} not found") from exc
+
+
+@router.get("/api/tv/{tmdb_id}/episodes/{season_number}/{episode_number}/copy")
+def get_episode_copy(
+    tmdb_id: int,
+    season_number: int,
+    episode_number: int,
+    store: RequestStore = Depends(get_store),
+    tmdb: TMDBClient = Depends(get_tmdb),
+    session: SessionRow = Depends(require_can_request),
+) -> dict:
+    """Whether this episode's copy can be replaced from here, and if not,
+    why. Its own call, made when the dialog opens: for a file this app
+    didn't add it takes a round trip to Plex (see get_movie_plex_file)."""
+    try:
+        ensure_can_replace_copies(store, session)
+    except HTTPException:
+        return {"available": False, "reason": "Only an admin can replace a copy."}
+    copies = episode_copies(store, _identity_or_404(tmdb_id, tmdb), season_number, episode_number)
+    return {"available": bool(copies.paths), "reason": copies.reason}
+
+
+@router.post("/api/tv/{tmdb_id}/episodes/{season_number}/{episode_number}/replace", status_code=201)
+def replace_episode(
+    tmdb_id: int,
+    season_number: int,
+    episode_number: int,
+    body: ReplaceEpisodeRequest,
+    store: RequestStore = Depends(get_store),
+    tmdb: TMDBClient = Depends(get_tmdb),
+    qbt: QBTClient = Depends(get_qbt),
+    worker: Worker = Depends(get_worker),
+    session: SessionRow = Depends(require_can_replace_copies),
+    server: PlexServerRow = Depends(require_session_server),
+) -> RequestOut:
+    """Get a different copy of an episode that's on Plex. The release it
+    came from is ruled out either way, or the search would most likely
+    pick it again.
+
+    Normally the current copy stays, to be deleted once the new one is
+    filed, and the ledger keeps pointing at it until then: if nothing
+    better turns up, the household still has what it had. `broken` deletes
+    it straight away instead.
+
+    One call rather than the movie page's reject-then-request, so nothing
+    is deleted unless the request that replaces it is going to be made:
+    everything that can refuse comes first."""
+    identity = _identity_or_404(tmdb_id, tmdb)
+    if store.find_live_request(tmdb_id, "episode", season_number, episode_number) is not None:
+        raise HTTPException(status_code=409, detail="a new copy of this episode is already on its way")
+    copies = episode_copies(store, identity, season_number, episode_number)
+    if not copies.paths:
+        raise HTTPException(status_code=409, detail=copies.reason)
+    _refuse_inside_air_buffer(store, tmdb, tmdb_id, season_number, episode_number, identity)
+
+    show = store.get_show_by_tmdb_id(tmdb_id) or store.create_show(
+        tmdb_id=tmdb_id, title=identity.title, status="paused", poster_path=identity.poster_path
+    )
+    rule_out(store, tmdb_id, season_number, episode_number, copies)
+    if body.broken:
+        try:
+            removed = bin_files(store, copies.paths)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"couldn't delete this episode's file: {exc}") from exc
+        for torrent_hash in single_episode_torrents(copies, season_number, episode_number):
+            try:
+                if qbt.torrent_info(torrent_hash) is not None:
+                    qbt.delete_torrent(torrent_hash, delete_files=True)
+            except Exception as exc:  # noqa: BLE001 — the file is gone, so its replacement must still be asked for
+                logger.warning("broken episode: couldn't remove torrent %s: %s", torrent_hash, exc)
+        store.forget_show_episode(show.id, season_number, episode_number)
+        logger.info(
+            "%s S%02dE%02d: copy binned by %s: %s",
+            identity.title, season_number, episode_number, session.username, ", ".join(removed),
+        )
+
+    row = store.create_episode_request(
+        tmdb_id=tmdb_id,
+        show_id=show.id,
+        title=show.title,
+        season_number=season_number,
+        episode_number=episode_number,
+        poster_path=show.poster_path,
+        requested_by_plex_id=session.plex_user_id,
+        requested_by_username=session.username,
+        server_id=server.id,
+        redownload_mode="overwrite",
+        replaces_paths=None if body.broken else [str(p) for p in copies.paths],
+    )
+    if body.broken:
+        store.add_show_episode(show.id, season_number, episode_number, row.id)
+    logger.info(
+        "episode request %d: replacing %s S%02dE%02d for %s",
+        row.id, show.title, season_number, episode_number, session.username,
     )
     worker.enqueue(row.id)
     return RequestOut.from_row(store.get_request_for_server(row.id, server.id))

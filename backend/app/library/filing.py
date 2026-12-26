@@ -197,6 +197,11 @@ def _tv_library_videos(root: Path) -> list[tuple[Path, list[str]]]:
     return listing
 
 
+def forget_tv_listing() -> None:
+    """Drops the kept walk, for when a file has just been deleted."""
+    _tv_library_listing.clear()
+
+
 def find_existing_episode_files(show_identity: ShowIdentity, season: int, episodes: list[int]) -> dict[int, Path]:
     """`find_existing_episode_file` for a whole season at once — one walk
     of `TV_LIBRARY_ROOT`, then each candidate file (one whose name matches

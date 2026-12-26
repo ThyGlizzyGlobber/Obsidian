@@ -20,6 +20,10 @@ export interface EpisodeStatus {
   status: string | null
   download_progress: number | null
   request_id: number | null
+  /** A new copy is on its way while the current one stays on Plex. */
+  replacing?: boolean
+  /** The last try for a different copy found nothing; the old one is still here. */
+  replace_failed?: boolean
 }
 
 export interface SeasonEpisodes {
