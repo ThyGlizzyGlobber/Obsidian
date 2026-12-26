@@ -335,6 +335,7 @@ def _rank_and_add(
     category: str,
     existing_hashes: set[str],
     save_path: str | None = None,
+    settings: PipelineSettings | None = None,
 ) -> tuple[list[tuple[dict, Score]], _AddAttempt | None]:
     """Shared by `download()` (movies) and `download_episode()` (Stage 10,
     TV) — ranking, the free-space fit filter, and the add-with-hash-capture
@@ -348,7 +349,7 @@ def _rank_and_add(
     "nothing to rank" apart) plus either the successful attempt or the
     *last* failed one, for a full audit trail either way — "hidden, never
     unrecoverable"."""
-    ranked = rank_candidates(candidates)
+    ranked = rank_candidates(candidates, settings)
     fitting = _candidates_that_fit(ranked, free_space_bytes)
 
     last_attempt: _AddAttempt | None = None
@@ -420,7 +421,9 @@ def download(
     if not candidates:
         return DownloadResult(status="no qualifying results", identity=identity)
 
-    fitting, attempt = _rank_and_add(qbt, candidates, free_space_bytes, settings.category, existing_hashes, save_path)
+    fitting, attempt = _rank_and_add(
+        qbt, candidates, free_space_bytes, settings.category, existing_hashes, save_path, settings
+    )
     if not fitting or attempt is None:
         return DownloadResult(status="insufficient free space", identity=identity)
 
@@ -503,7 +506,7 @@ def find_best_episode_candidate(
     )
     if not candidates:
         return None
-    ranked = rank_candidates(candidates)
+    ranked = rank_candidates(candidates, settings)
     fitting = _candidates_that_fit(ranked, free_space_bytes)
     return fitting[0] if fitting else None
 
@@ -541,7 +544,9 @@ def download_episode(
     if not candidates:
         return EpisodeDownloadResult(status="no qualifying results", identity=identity, season=season, episode=episode)
 
-    fitting, attempt = _rank_and_add(qbt, candidates, free_space_bytes, config.TV_CATEGORY, existing_hashes, save_path)
+    fitting, attempt = _rank_and_add(
+        qbt, candidates, free_space_bytes, config.TV_CATEGORY, existing_hashes, save_path, settings
+    )
     if not fitting or attempt is None:
         return EpisodeDownloadResult(
             status="insufficient free space", identity=identity, season=season, episode=episode
@@ -628,7 +633,7 @@ def _best_season_pack_tier(
     )
     if not found:
         return 0
-    return rank_candidates(found)[0][1].resolution_score
+    return rank_candidates(found, settings)[0][1].resolution_score
 
 
 def _tier_label(tier: int) -> str:
@@ -711,7 +716,7 @@ def download_pack(
         # every season had 2160p and 1080p packs of its own. When the
         # seasons come in better, skip the series pack and let the
         # worker's fallback ask for each season instead.
-        best_result, best_score = rank_candidates(candidates)[0]
+        best_result, best_score = rank_candidates(candidates, settings)[0]
         best_series = best_score.resolution_score
         best_season = _best_season_pack_tier(qbt, identity, existing_hashes, settings, excluded_releases)
         # Only on stated evidence. A pack naming no resolution sits at the
@@ -732,7 +737,9 @@ def download_pack(
                 note=f"The only whole-series pack is {_tier_label(best_series)}; the seasons come in {_tier_label(best_season)}",
             )
 
-    fitting, attempt = _rank_and_add(qbt, candidates, free_space_bytes, config.TV_CATEGORY, existing_hashes, save_path)
+    fitting, attempt = _rank_and_add(
+        qbt, candidates, free_space_bytes, config.TV_CATEGORY, existing_hashes, save_path, settings
+    )
     if not fitting or attempt is None:
         return PackDownloadResult(
             status="insufficient free space", identity=identity, scope=scope, season=season,

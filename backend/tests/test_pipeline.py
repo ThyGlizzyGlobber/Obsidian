@@ -147,6 +147,23 @@ def test_download_picks_the_best_candidate_across_variants_not_just_the_first_va
     assert "Dune: Part Two" in qbt.searched_variants
 
 
+@pytest.mark.parametrize("language, winner", [("en", "BBBB"), ("ru", "AAAA")])
+def test_download_takes_a_russian_dub_only_when_russian_was_asked_for(language, winner):
+    qbt = FakeQBTClient(
+        results_by_variant={
+            "Dune: Part Two": [
+                _result(fileName="Dune Part Two 2024 D BDRip 1080p", fileUrl="magnet:?xt=urn:btih:AAAA", nbSeeders=196),
+                _result(fileName="Dune Part Two 2024 1080p BluRay", fileUrl="magnet:?xt=urn:btih:BBBB", nbSeeders=18),
+            ],
+        }
+    )
+    settings = dataclasses.replace(PipelineSettings.from_config(), preferred_audio_language=language)
+
+    download(693134, FakeTMDBClient(), qbt, settings)
+
+    assert qbt.added == [(f"magnet:?xt=urn:btih:{winner}", "movies")]
+
+
 def test_download_excludes_a_rejected_torrent_and_falls_through_to_next_best():
     """Stage 15: a torrent previously rejected via POST /api/requests/{id}/
     reject (genuinely defective despite scoring best on paper — e.g. the

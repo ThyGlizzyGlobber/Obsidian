@@ -145,7 +145,9 @@ class Rechecks:
             rejected_hashes,
             rejected_releases,
         )
-        if best is None or (current_composite is not None and best[1].composite <= current_composite):
+        # A dub nobody asked for is never an upgrade, however well it scores:
+        # it only comes out best when nothing else turned up.
+        if best is None or best[1].unwanted_dub or (current_composite is not None and best[1].composite <= current_composite):
             await asyncio.to_thread(self.store.record_episode_recheck, episode_row.id)
             return
 

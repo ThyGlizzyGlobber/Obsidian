@@ -83,7 +83,10 @@ class FakeQBTClient:
         free_space_bytes=1_000_000_000_000,
         torrent_states=None,
         torrent_files=None,
+        tracker_seeds=None,
     ):
+        self._tracker_seeds = tracker_seeds or {}
+        self.trackers_asked: list[str] = []
         self.results_by_variant = results_by_variant or {}
         self._existing_hashes = existing_hashes or set()
         self._free_space_bytes = free_space_bytes
@@ -119,6 +122,10 @@ class FakeQBTClient:
 
     def torrent_info(self, torrent_hash):
         return self._torrent_states.get(torrent_hash)
+
+    def tracker_seeds(self, torrent_hash):
+        self.trackers_asked.append(torrent_hash)
+        return self._tracker_seeds.get(torrent_hash)
 
     def torrents_info_many(self, torrent_hashes):
         self.info_batches.append(list(torrent_hashes))
@@ -2281,6 +2288,27 @@ def test_run_due_rechecks_upgrades_a_complete_episode_when_a_better_release_appe
     assert store.get_request(old_request.id).status == "complete"  # old row kept, untouched for now
 
 
+def test_run_due_rechecks_never_upgrades_to_a_dub_nobody_asked_for():
+    store = RequestStore(":memory:")
+    store.update_settings({"episode_recheck_enabled": True, "episode_recheck_interval_hours": 1})
+    show = store.create_show(tmdb_id=95350, title="Lanterns")
+    old_request = store.create_episode_request(
+        tmdb_id=95350, show_id=show.id, title="Lanterns", season_number=1, episode_number=1
+    )
+    store.update_status(old_request.id, "complete", result={"torrent_hash": "aaaa", "score": {"composite": 100}})
+    store.add_show_episode(show.id, 1, 1, old_request.id)
+    _backdate_show_episode(store, show.id, 1, 1, hours_ago=2)
+    dub = _episode_result(fileName="Lanterns.S01E01.D.WEB-DL.2160p.mkv")
+    qbt = FakeQBTClient(results_by_variant={"Lanterns S01E01": [dub]})
+    worker = Worker(store, FakeTMDBClient(), qbt)
+
+    asyncio.run(worker._run_due_rechecks())
+
+    [episode_row] = store.list_show_episodes(show.id)
+    assert episode_row.request_id == old_request.id
+    assert qbt.added == []
+
+
 def test_run_due_rechecks_does_not_replace_when_nothing_beats_the_current_score():
     store = RequestStore(":memory:")
     store.update_settings({"episode_recheck_enabled": True, "episode_recheck_interval_hours": 1})
@@ -3053,6 +3081,96 @@ def test_check_downloading_fails_the_request_once_attempts_are_exhausted():
     assert "stalled with no seeds" in refreshed.error_message
     # Still blacklisted on the way out, so a manual retry can't re-pick it.
     assert "dead-last" in store.get_rejected_torrent_hashes(693134)
+
+
+# -- The quick version: the trackers themselves say nobody is seeding. A
+#    LimeTorrents copy of Daddy's Home 2 was listed with 196 seeders that
+#    every tracker put at none (live 2026-12-27). --
+
+
+def _unstarted_state(running_seconds: float, **overrides) -> dict:
+    state = {**_stalled_state(running_seconds), "state": "stalledDL", "time_active": running_seconds}
+    return {**state, **overrides}
+
+
+def _check_unstarted(state: dict, tracker_seeds: int | None, **result_extra):
+    store = RequestStore(":memory:")
+    row = _downloading_row(store, "lied", **{"candidates_considered": 12, **result_extra})
+    qbt = FakeQBTClient(torrent_states={"lied": state}, tracker_seeds={"lied": tracker_seeds})
+    worker = Worker(store, FakeTMDBClient(), qbt)
+    asyncio.run(worker._check_downloading())
+    return store.get_request(row.id), qbt, store
+
+
+@pytest.mark.parametrize("state", ["stalledDL", "metaDL", "forcedMetaDL"])
+def test_a_copy_the_trackers_say_nobody_seeds_is_given_up_within_minutes(state):
+    row, qbt, store = _check_unstarted(_unstarted_state(config.NO_SEEDS_GRACE_SECONDS, state=state), 0)
+
+    assert row.status == "queued"
+    assert row.result["stall_attempts"] == 2
+    assert ("lied", True) in qbt.deleted
+    assert "lied" in store.get_rejected_torrent_hashes(693134)
+
+
+@pytest.mark.parametrize("seeds", [None, 1, 40])
+def test_a_copy_with_seeds_or_no_answer_from_its_trackers_keeps_waiting(seeds):
+    row, qbt, _ = _check_unstarted(_unstarted_state(config.NO_SEEDS_GRACE_SECONDS), seeds)
+
+    assert row.status == "downloading"
+    assert qbt.trackers_asked == ["lied"]
+    assert qbt.deleted == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"time_active": config.NO_SEEDS_GRACE_SECONDS - 1},  # added long ago, but only just started
+        {"num_seeds": 1},
+        {"progress": 0.004},
+        {"state": "queuedDL"},
+        {"state": "stoppedDL"},
+        {"state": "downloading"},
+    ],
+)
+def test_trackers_are_only_asked_about_a_download_that_is_getting_nothing(overrides):
+    row, qbt, _ = _check_unstarted(_unstarted_state(config.NO_SEEDS_GRACE_SECONDS, **overrides), 0)
+
+    assert row.status == "downloading"
+    assert qbt.trackers_asked == []
+
+
+@pytest.mark.parametrize(
+    "result", [{"candidates_considered": 1}, {"stall_attempts": config.STALL_MAX_ATTEMPTS}]
+)
+def test_the_only_copy_or_the_last_attempt_gets_the_full_grace_period(result):
+    """A tracker can miss a seed DHT finds later. Giving up early costs
+    nothing while there's another copy, and the request otherwise."""
+    row, qbt, _ = _check_unstarted(_unstarted_state(config.NO_SEEDS_GRACE_SECONDS), 0, **result)
+    assert row.status == "downloading"
+    assert qbt.deleted == []
+
+
+def test_the_attempt_count_survives_the_new_search():
+    """The new pick's result replaces the old one, which used to take the
+    count with it, so STALL_MAX_ATTEMPTS was never reached."""
+    store = RequestStore(":memory:")
+    row = _downloading_row(store, "dead")
+    qbt = FakeQBTClient(
+        results_by_variant={MOVIE["title"]: [_result()]},
+        torrent_states={"dead": _stalled_state(config.STALL_GRACE_SECONDS + 1)},
+    )
+    worker = Worker(store, FakeTMDBClient(), qbt)
+
+    async def run():
+        await worker._check_downloading()
+        await worker._run_one(row.id)
+
+    asyncio.run(run())
+
+    refreshed = store.get_request(row.id)
+    assert refreshed.status == "downloading"
+    assert refreshed.result["torrent_hash"] != "dead"
+    assert refreshed.result["stall_attempts"] == 2
 
 
 def test_start_runs_one_queue_consumer_per_search_slot():

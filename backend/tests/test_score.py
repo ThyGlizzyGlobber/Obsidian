@@ -1,5 +1,7 @@
 from dataclasses import replace
 
+import pytest
+
 from app.core import config
 from app.matching.normalize import tokenize
 from app.matching.pipeline_settings import PipelineSettings
@@ -8,6 +10,7 @@ from app.matching.score import (
     passes_resolution_floor,
     dedup_candidates,
     exclude_existing,
+    is_russian_dub,
     is_trustworthy,
     passes_language_filter,
     passes_relevance_gate,
@@ -925,3 +928,70 @@ def test_a_title_word_does_not_satisfy_the_language_rules():
     blocked = replace(PipelineSettings.from_config(), language_blocklist=("french",))
     assert passes_relevance_gate("The.French.Dispatch.2021.1080p.BluRay", film, blocked)
     assert not passes_relevance_gate("The.French.Dispatch.2021.FRENCH.1080p.BluRay", film, blocked)
+
+
+# ---------------------------------------------------------------------------
+# Russian dubs, tagged with a letter ("D", "Lic") between the year and the
+# source. Every name here is a real LimeTorrents row or a title that has the
+# same letter in it.
+# ---------------------------------------------------------------------------
+
+_DUB = "Daddys Home 2 2017 D BDRip 1080p ExKinoRay mkv"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        _DUB,
+        "Daddys.Home.2.2017.D.BDREMUX.1080p.ExKinoRay.mkv",
+        "Daddys Home 2 2017 Lic BDRip 1080p ExKinoRay mkv",
+        "Some.Show.S01.D.WEB-DL.1080p",
+        "Some.Show.S01E02.D.WEBRip.1080p",
+    ],
+)
+def test_a_russian_dub_tag_is_recognised(name):
+    assert is_russian_dub(tokenize(name)) is True
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Daddy's Home 2 (2017) (1080p BluRay x265 HEVC 10bit AAC 7 1 FreetheFish)",
+        "Vitamin D 2017 1080p BluRay x264",
+        "D-War.2007.1080p.BluRay.x264",
+        "Avatar 2009 3D BluRay 1080p",
+        "Some.Film.2017.1080p.BluRay.D-Group",
+        "Daddys Home 2 2017 D BDRip 1080p Rus Eng",
+    ],
+)
+def test_a_stray_letter_or_a_release_with_english_too_is_not_a_russian_dub(name):
+    assert is_russian_dub(tokenize(name)) is False
+
+
+def test_a_russian_dub_ranks_below_every_other_copy():
+    dub = _result(fileName=_DUB, nbSeeders=196)
+    small = _result(fileName="Daddys.Home.2.2017.720p.WEBRip.x264", nbSeeders=11)
+    unknown = _result(fileName="Daddys.Home.2.2017.1080p.WEBRip.x264", nbSeeders=-1)
+    assert [r for r, _ in rank_candidates([dub, small, unknown])] == [small, unknown, dub]
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"preferred_audio_language": "ru"},
+        {"language_allowlist": ("English", "Russian")},
+        {"language_required": ("Russian",)},
+    ],
+)
+def test_a_household_that_asked_for_russian_gets_dubs_ranked_as_usual(asked):
+    settings = replace(PipelineSettings.from_config(), **asked)
+    dub = _result(fileName=_DUB, nbSeeders=196)
+    other = _result(fileName="Daddys.Home.2.2017.1080p.BluRay.x265", nbSeeders=18)
+    assert rank_candidates([other, dub], settings)[0][0] is dub
+
+
+def test_the_language_settings_read_a_dub_tag_as_russian():
+    tokens = tokenize(_DUB)
+    assert passes_language_filter(tokens, (), ("Russian",)) is False
+    assert passes_language_filter(tokens, ("Russian",), ()) is True
+    assert passes_language_filter(tokens, ("English",), ()) is False

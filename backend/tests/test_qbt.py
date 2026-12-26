@@ -216,3 +216,41 @@ def test_search_leaves_colons_out():
     client.search("ted: the animated series S01E01")
     client.search("Re:ZERO S01E01")
     assert asked == ["ted the animated series S01E01", "Re ZERO S01E01"]
+
+
+# -- tracker_seeds() — what the trackers say, as opposed to the search result --
+
+
+def _client_with_trackers(trackers):
+    client = object.__new__(QBTClient)
+    client._client = type("FakeUnderlyingClient", (), {"torrents_trackers": lambda self, torrent_hash: trackers})()
+    return client
+
+
+def _tracker(num_seeds, status=2, url="udp://tracker.example:1337/announce"):
+    return {"url": url, "status": status, "num_seeds": num_seeds}
+
+
+@pytest.mark.parametrize(
+    "trackers, expected",
+    [
+        ([_tracker(0), _tracker(0)], 0),
+        ([_tracker(0), _tracker(12), _tracker(3)], 12),
+        ([_tracker(0), _tracker(9, status=4)], 0),  # not working: its number is stale
+        ([_tracker(0, status=1), _tracker(0, status=3), _tracker(0, status=4)], None),  # none has answered
+        ([_tracker(-1)], None),  # answered without saying
+        ([_tracker(0, url="** [DHT] **"), _tracker(0, url="** [PeX] **")], None),  # not trackers
+        ([], None),
+    ],
+)
+def test_tracker_seeds_only_believes_a_tracker_that_answered(trackers, expected):
+    assert _client_with_trackers(trackers).tracker_seeds("abc") == expected
+
+
+def test_tracker_seeds_of_a_torrent_that_has_gone_is_unknown():
+    def _gone(self, torrent_hash):
+        raise qbittorrentapi.NotFound404Error("gone")
+
+    client = object.__new__(QBTClient)
+    client._client = type("FakeUnderlyingClient", (), {"torrents_trackers": _gone})()
+    assert client.tracker_seeds("abc") is None

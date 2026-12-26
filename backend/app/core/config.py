@@ -365,6 +365,14 @@ MAX_SIZE_GB = 150
 # minutes, but a tracker announce or DHT bootstrap can be slow, and the
 # cost of being wrong is discarding a download that would have started.
 STALL_GRACE_SECONDS = int(os.environ.get("STALL_GRACE_SECONDS", "1800"))
+# The much shorter wait once the trackers themselves say nobody is seeding.
+# A search result's seeder count is whatever the site last wrote down:
+# LimeTorrents listed a copy of Daddy's Home 2 with 196 seeders that every
+# tracker put at none, and it beat every healthy copy of the film
+# (2026-12-27). A tracker's answer is measured, so it doesn't need half an
+# hour of patience — two minutes covers the slow ones answering. Only used
+# while there's another copy to move on to (watching._nobody_is_seeding).
+NO_SEEDS_GRACE_SECONDS = int(os.environ.get("NO_SEEDS_GRACE_SECONDS", "120"))
 # Attempts *per request*, counting the original. Bounded so a title with
 # nothing alive behind it fails visibly instead of cycling forever.
 STALL_MAX_ATTEMPTS = int(os.environ.get("STALL_MAX_ATTEMPTS", "3"))
