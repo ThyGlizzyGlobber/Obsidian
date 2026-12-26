@@ -21,6 +21,32 @@ class QBTError(RuntimeError):
     pass
 
 
+# A torrent can have two infohashes, v1 and v2 ("hybrid"), and qBittorrent
+# files it under one of them: v2, cut to 40 characters, whenever it knows it.
+# A magnet that gives only the v1 hash therefore changes ID the moment its
+# metadata arrives. The app had recorded the v1 one, asked for it, was told
+# there was no such torrent, and marked the request cancelled while the
+# download carried on (Deck the Halls, every time it was asked for, live
+# 2026-12-27).
+#
+# So the rest of the app only ever sees the v1 hash, which is there from the
+# start, never changes, and is what a magnet link carries. This module turns
+# it back into whichever ID qBittorrent is using.
+
+
+def _stable_hash(torrent) -> str:
+    return (torrent.get("infohash_v1") or torrent["hash"]).lower()
+
+
+def _every_hash(torrent) -> set[str]:
+    ids = (torrent["hash"], torrent.get("infohash_v1"), (torrent.get("infohash_v2") or "")[:40])
+    return {i.lower() for i in ids if i}
+
+
+def _as_dict(torrent) -> dict:
+    return {**torrent, "hash": _stable_hash(torrent)}
+
+
 class QBTClient:
     def __init__(self, host: str, port: int, username: str = "", password: str = ""):
         # Stored alongside the real qbittorrentapi client (frontend
@@ -114,11 +140,31 @@ class QBTClient:
     def existing_torrent_hashes(self) -> set[str]:
         """Infohashes already present in qBittorrent, for dedup against a
         fresh search result set."""
-        return {t.hash.lower() for t in self._client.torrents_info()}
+        return {_stable_hash(t) for t in self._client.torrents_info()}
 
     def list_torrents(self) -> list[dict]:
         """Every torrent qBittorrent holds (hash, name, progress, ...)."""
-        return [dict(t) for t in self._client.torrents_info()]
+        return [_as_dict(t) for t in self._client.torrents_info()]
+
+    def _find(self, torrent_hashes: list[str]) -> dict[str, dict]:
+        """qBittorrent's own rows for these torrents, by the hash asked for.
+
+        It only answers to the ID it's using, so anything it doesn't know is
+        looked for among every torrent's other hashes. That second call is
+        only made for a hybrid torrent or one that has really gone."""
+        wanted = {h.lower() for h in torrent_hashes}
+        found = {t["hash"].lower(): t for t in self._client.torrents_info(torrent_hashes=list(torrent_hashes))}
+        if wanted - found.keys():
+            for torrent in self._client.torrents_info():
+                for known_as in _every_hash(torrent) & (wanted - found.keys()):
+                    found[known_as] = torrent
+        return {h: t for h, t in found.items() if h in wanted}
+
+    def _current_id(self, torrent_hash: str) -> str:
+        """The ID qBittorrent has this torrent under right now — or the one
+        given, when it has no such torrent, for it to say so itself."""
+        torrent = self._find([torrent_hash]).get(torrent_hash.lower())
+        return torrent["hash"] if torrent else torrent_hash
 
     def free_space_bytes(self) -> int:
         return self._client.sync_maindata().get("server_state", {}).get("free_space_on_disk", 0)
@@ -174,8 +220,8 @@ class QBTClient:
     def torrent_info(self, torrent_hash: str) -> dict | None:
         """A single torrent's current state, for Stage 3's download-progress
         watcher. `None` if it's gone (e.g. removed manually)."""
-        results = self._client.torrents_info(torrent_hashes=torrent_hash)
-        return dict(results[0]) if results else None
+        torrent = self._find([torrent_hash]).get(torrent_hash.lower())
+        return _as_dict(torrent) if torrent else None
 
     def torrents_info_many(self, torrent_hashes: list[str]) -> dict[str, dict]:
         """`torrent_info` for several torrents in one WebUI call, keyed by
@@ -183,8 +229,7 @@ class QBTClient:
         A hash qBittorrent no longer holds is simply absent."""
         if not torrent_hashes:
             return {}
-        results = self._client.torrents_info(torrent_hashes=list(torrent_hashes))
-        return {t.hash.lower(): dict(t) for t in results}
+        return {h: _as_dict(t) for h, t in self._find(torrent_hashes).items()}
 
     def tracker_seeds(self, torrent_hash: str) -> int | None:
         """The most seeds any one tracker says this torrent has, or `None`
@@ -196,7 +241,7 @@ class QBTClient:
         and LSD rows qBittorrent lists alongside the trackers only count
         peers already connected, so they're left out."""
         try:
-            trackers = self._client.torrents_trackers(torrent_hash=torrent_hash)
+            trackers = self._client.torrents_trackers(torrent_hash=self._current_id(torrent_hash))
         except qbittorrentapi.NotFound404Error:
             return None  # removed since the caller last looked
         answers = [
@@ -211,10 +256,10 @@ class QBTClient:
         to its `save_path`, may include subfolders for a multi-file
         torrent) and size — for Stage 11's `select_video_file` (library/filing.py)
         to pick the real episode file out of."""
-        return [dict(f) for f in self._client.torrents_files(torrent_hash=torrent_hash)]
+        return [dict(f) for f in self._client.torrents_files(torrent_hash=self._current_id(torrent_hash))]
 
     def delete_torrent(self, torrent_hash: str, delete_files: bool = True) -> None:
         """Cancel a request from this app's own UI: removes the torrent
         from qBittorrent and, by default, its downloaded files/folder too —
         not just a queue entry, the actual media on disk."""
-        self._client.torrents_delete(delete_files=delete_files, torrent_hashes=torrent_hash)
+        self._client.torrents_delete(delete_files=delete_files, torrent_hashes=self._current_id(torrent_hash))

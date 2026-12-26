@@ -631,6 +631,30 @@ def test_download_episode_picks_the_best_candidate_across_variants():
     assert qbt.added == [("magnet:?xt=urn:btih:BBBB", "tv")]
 
 
+@pytest.mark.parametrize("size, status", [(610_000_000, "added"), (40_000_000, "no qualifying results")])
+def test_a_single_episode_has_its_own_smaller_minimum_size(size, status):
+    """A half-hour cartoon's 1080p episode is about 600 MB, under the 1 GB
+    that suits a movie (Ted: The Animated Series, 2026-12-27). A sample is
+    still too small."""
+    qbt = FakeQBTClient(results_by_variant={"Lanterns S01E04": [_episode_result(fileSize=size)]})
+    # The recheck's peek first: once added, it's no longer on offer.
+    assert (find_best_episode_candidate(LANTERNS, 1, 4, qbt) is not None) == (status == "added")
+    assert download_episode(LANTERNS, 1, 4, qbt).status == status
+
+
+def test_a_household_minimum_below_the_episode_one_is_kept():
+    settings = dataclasses.replace(PipelineSettings.from_config(), min_size_gb=0.01)
+    qbt = FakeQBTClient(results_by_variant={"Lanterns S01E04": [_episode_result(fileSize=40_000_000)]})
+    assert download_episode(LANTERNS, 1, 4, qbt, settings).status == "added"
+
+
+def test_movies_and_season_packs_keep_the_household_minimum_size():
+    movie = FakeQBTClient(results_by_variant={"Dune: Part Two": [_result(fileSize=610_000_000)]})
+    assert download(693134, FakeTMDBClient(), movie).status == "no qualifying results"
+    pack = FakeQBTClient(results_by_variant={"Lanterns Season 01": [_pack_result(fileSize=610_000_000)]})
+    assert download_pack(LANTERNS, "season", pack, season=1).status == "no qualifying results"
+
+
 def test_download_episode_searches_unscoped_but_still_adds_under_tv_category():
     """Same real bug as `download()`'s equivalent test above — a real
     plugin (sktorrent) returned zero results when scoped to `category="tv"`

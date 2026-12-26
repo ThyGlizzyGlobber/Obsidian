@@ -6,7 +6,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.box import drives
 from app.catalogue.tmdb import TMDBClient
@@ -461,6 +461,7 @@ def _search_episode_variant(
     excluded_releases: list[dict] | None = None,
 ) -> list[dict]:
     query = episode_query(variant, season, episode)
+    settings = replace(settings, min_size_gb=min(settings.min_size_gb, config.EPISODE_MIN_SIZE_GB))
     # See `_search_variant`'s comment above — searching "all" rather than
     # `config.TV_CATEGORY` for the same reason (a real plugin returning zero
     # results when category-filtered). `config.TV_CATEGORY` is still what

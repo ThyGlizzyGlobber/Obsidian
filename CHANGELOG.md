@@ -101,6 +101,12 @@ records the minor and major releases, and the patches worth calling out. See
   always meant to. It used to lose count and keep going.
 - Russian-dubbed copies marked only with a "D" or "Lic" were treated like any other. They
   now come last, unless Russian is one of your languages in Settings.
+- Some downloads marked themselves cancelled while qBittorrent carried on with them, and
+  were never added to the library ("Deck the Halls" did it every time). qBittorrent gives
+  certain torrents a new ID partway through, and Obsidian now keeps up with it.
+- Short episodes could never be found, because the 1 GB smallest size meant for movies was
+  applied to them too ("Ted: The Animated Series" episodes are about half that). Single
+  episodes now have a much lower minimum of their own.
 
 - Downloads didn't start if qBittorrent came up after Obsidian, as it does on a cold start
   with qBittorrent waiting on its VPN, until Obsidian was restarted. Obsidian now keeps
