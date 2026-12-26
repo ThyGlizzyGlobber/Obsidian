@@ -44,8 +44,12 @@ def is_trustworthy(result: dict) -> bool:
     # like every candidate "failing to add" for no visible reason. This was
     # always a named Stage 2 deliverable ("skip descrLink-only results")
     # but was never actually implemented until this was caught live.
+    #
+    # Unless the plugin that found it can fetch the torrent behind the page
+    # (`_downloader`, set by the qBittorrent client when the server supports
+    # it): then it's as good as a direct link.
     descr_link = (result.get("descrLink") or "").strip()
-    if descr_link and file_url == descr_link:
+    if descr_link and file_url == descr_link and not result.get("_downloader"):
         return False
 
     host = urlparse(file_url).hostname

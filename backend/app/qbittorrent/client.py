@@ -3,11 +3,15 @@ torrents, and existing-torrent/free-space lookups. Talks only to the
 qBittorrent WebUI API over the network — no Docker socket, no other
 privileged access."""
 
+import inspect
 import time
 
 import qbittorrentapi
 
 from app.core import config
+
+# The first WebAPI whose torrents/add takes a `downloader` (qBittorrent 5.2).
+_PLUGIN_DOWNLOAD_API = (2, 13, 1)
 
 
 class QBTError(RuntimeError):
@@ -44,9 +48,49 @@ class QBTClient:
                     break
                 time.sleep(config.SEARCH_POLL_INTERVAL_SECONDS)
                 elapsed += config.SEARCH_POLL_INTERVAL_SECONDS
-            return list(job.results().get("results", []))
+            return self._name_downloaders([dict(r) for r in job.results().get("results", [])])
         finally:
             job.delete()
+
+    def _name_downloaders(self, rows: list[dict]) -> list[dict]:
+        """Marks each row whose link is the site's own details page with the
+        plugin that can turn that page into a torrent (`_downloader`).
+
+        limetorrents and torrentproject only ever return such rows: their
+        plugins read the magnet off the page at download time, which is what
+        qBittorrent's own search tab does when a result is double-clicked.
+        Without the mark the row can't be added and is dropped
+        (score.is_trustworthy) — and on 2026-12-27, with torlock blocking the
+        VPN, that threw away most of what a search found, every copy of an
+        episode with thousands of seeders among them.
+
+        qBittorrent does the fetching, never this app: on a box, only
+        qBittorrent is behind the VPN."""
+        pages = [
+            r
+            for r in rows
+            if r.get("engineName")
+            and r.get("fileUrl")
+            and r["fileUrl"] == r.get("descrLink")
+            and not r["fileUrl"].startswith("magnet:")
+        ]
+        if pages and self._can_download_through_plugins():
+            for row in pages:
+                row["_downloader"] = row["engineName"]
+        return rows
+
+    def _can_download_through_plugins(self) -> bool:
+        """Both halves have to know `downloader`: an older qBittorrent
+        ignores it and fetches the page as if it were a torrent, and an
+        older client library (a git-pull install keeps the one it was built
+        with) doesn't send it."""
+        if "downloader" not in inspect.signature(self._client.torrents_add).parameters:
+            return False
+        try:
+            version = tuple(int(part) for part in str(self._client.app_web_api_version()).split("."))
+        except ValueError:
+            return False
+        return version >= _PLUGIN_DOWNLOAD_API
 
     def ping(self) -> bool:
         """Cheap, read-only reachability check for /api/health — this
@@ -75,7 +119,9 @@ class QBTClient:
         if category not in self._client.torrents_categories():
             self._client.torrents_create_category(name=category)
 
-    def add_torrent(self, file_url: str, category: str, save_path: str | None = None) -> None:
+    def add_torrent(
+        self, file_url: str, category: str, save_path: str | None = None, downloader: str | None = None
+    ) -> None:
         """`torrents_add` reports its outcome two different ways depending
         on server version: a plain "Ok."/"Fails." string (older), or
         richer per-torrent metadata for WebAPI 2.14+ — {added_torrent_ids,
@@ -92,12 +138,25 @@ class QBTClient:
         moments later. Treating "pending" as a failure here would reject
         real successes — whether a pending add actually lands is verified
         for real by pipeline.py's `_capture_new_hashes` retry loop, not
-        synchronously here."""
+        synchronously here.
+
+        WebAPI 2.14+ answers a confirmed failure with a 409 (and an unknown
+        `downloader` with a 400), which the client library raises. Both are
+        this one release being refused, so they become a QBTError like any
+        other and the next candidate is tried.
+
+        `downloader` is the search plugin that turns `file_url`, a page,
+        into a torrent — see `_name_downloaders`."""
         # A box names the drive to save on (app/box/drives.py). Automatic
         # torrent management would move it to the category's own folder,
         # so it's off for a torrent given a path.
         placement = {"save_path": save_path, "use_auto_torrent_management": False} if save_path else {}
-        result = self._client.torrents_add(urls=file_url, category=category, **placement)
+        if downloader:
+            placement["downloader"] = downloader
+        try:
+            result = self._client.torrents_add(urls=file_url, category=category, **placement)
+        except (qbittorrentapi.HTTP400Error, qbittorrentapi.HTTP409Error) as exc:
+            raise QBTError(f"qBittorrent rejected the add ({exc}): {file_url}") from exc
         if isinstance(result, str):
             if result.strip() != "Ok.":
                 raise QBTError(f"qBittorrent rejected the add ({result!r}): {file_url}")

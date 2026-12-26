@@ -179,6 +179,12 @@ def _title_subtitle_split(title: str) -> tuple[str, str] | None:
 _FILM_OF_SUBTITLES = {"the movie", "the motion picture", "the film", "movie"}
 
 
+def without_apostrophes(name: str) -> str:
+    """How release names spell an apostrophe: dropped, not spaced
+    ("Philosopher's" -> "Philosophers")."""
+    return _APOSTROPHE_RE.sub("", name)
+
+
 def generate_variants(title: str, original_title: str, release_year: int | None) -> list[str]:
     """Up to MAX_VARIANTS ranked queries: canonical title, original_title
     (if different), title without subtitle, subtitle without title,
@@ -197,7 +203,7 @@ def generate_variants(title: str, original_title: str, release_year: int | None)
     # spellings are kept — some groups do write "Wonka.s" — with the
     # dropped one first after the title itself, since it is the norm.
     for name in list(candidates):
-        joined = _APOSTROPHE_RE.sub("", name)
+        joined = without_apostrophes(name)
         if joined != name:
             candidates.insert(candidates.index(name) + 1, joined)
 

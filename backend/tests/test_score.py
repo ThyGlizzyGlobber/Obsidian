@@ -72,6 +72,15 @@ def test_is_trustworthy_rejects_descrlink_only_result():
     assert is_trustworthy(_result(fileUrl=url, descrLink=url)) is False
 
 
+def test_is_trustworthy_accepts_a_page_link_its_plugin_can_download():
+    """The same row, once the qBittorrent client has named the plugin that
+    can fetch the torrent behind the page."""
+    url = "https://www.limetorrents.fun/some-release-torrent-12345.html"
+    assert is_trustworthy(_result(fileUrl=url, descrLink=url, _downloader="limetorrents")) is True
+    local = "http://127.0.0.1:9117/page"
+    assert is_trustworthy(_result(fileUrl=local, descrLink=local, _downloader="someplugin")) is False
+
+
 def test_is_trustworthy_accepts_a_real_fileurl_that_merely_shares_a_descrlink_field():
     """`descrLink` present but genuinely different from `fileUrl` is the
     normal, healthy shape (a details page alongside a real download link)

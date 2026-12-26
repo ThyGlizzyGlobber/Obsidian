@@ -82,6 +82,14 @@ records the minor and major releases, and the patches worth calling out. See
 
 ### Fixed
 
+- Obsidian could say there was nothing to download while qBittorrent's own search showed
+  plenty. It was skipping every result from sites that link to a page rather than straight
+  to the torrent (LimeTorrents is the big one). It now downloads those too, on qBittorrent
+  5.2 or newer.
+- Releases named after a season instead of the show ("Harry Potter and the Philosopher's
+  Stone" for season 1 of "Harry Potter") weren't recognised.
+- When qBittorrent refused a release, the request failed instead of trying the next one.
+
 - Downloads didn't start if qBittorrent came up after Obsidian, as it does on a cold start
   with qBittorrent waiting on its VPN, until Obsidian was restarted. Obsidian now keeps
   trying and starts them as soon as qBittorrent answers.

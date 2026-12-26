@@ -8,7 +8,7 @@ import pytest
 from app.core import config
 from app.downloads.pipeline import download, download_episode, download_pack, find_best_episode_candidate
 from app.matching.pipeline_settings import PipelineSettings
-from app.matching.tv_resolve import ShowIdentity, season_pack_queries
+from app.matching.tv_resolve import ShowIdentity, identity_from_show, season_pack_queries
 from app.qbittorrent.client import QBTError
 
 _BTIH_RE = re.compile(r"btih:([a-zA-Z0-9]+)")
@@ -1398,3 +1398,88 @@ def test_adds_never_overlap_even_when_searches_do():
     assert errors == []
     assert qbt.max_concurrent_searches > 1, "searches should run in parallel"
     assert qbt.max_concurrent_adds == 1, "adds must stay one at a time"
+
+
+# ---------------------------------------------------------------------------
+# Harry Potter S01E02, 2026-12-27: every copy on offer came from
+# limetorrents, which links to a page, and half of them went by the season's
+# title. The household saw them all in qBittorrent's own search while this
+# app said there was nothing.
+# ---------------------------------------------------------------------------
+
+HARRY_POTTER = identity_from_show(
+    224377,
+    {
+        "name": "Harry Potter",
+        "original_name": "Harry Potter",
+        "first_air_date": "2026-12-25",
+        "seasons": [{"season_number": 1, "name": "Harry Potter and the Philosopher's Stone", "air_date": "2026-12-25"}],
+    },
+)
+
+
+class PageLinkQBTClient(FakeQBTClient):
+    """Adds page links through a named plugin, as QBTClient does; `lands` is
+    which of them turn into a torrent."""
+
+    def __init__(self, *args, lands=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lands = set(lands)
+        self.tried: list[tuple[str, str | None]] = []
+
+    def add_torrent(self, file_url, category, downloader=None):
+        self.tried.append((file_url, downloader))
+        if file_url.startswith("magnet:"):
+            super().add_torrent(file_url, category)
+        elif file_url in self.lands:
+            self._existing_hashes.add("cccc")
+
+
+def _page_result(name, size_mib, seeders):
+    url = f"https://www.limetorrents.lol/{name.replace(' ', '-')}-torrent.html"
+    return {
+        "engineName": "limetorrents",
+        "fileName": name,
+        "fileUrl": url,
+        "descrLink": url,
+        "fileSize": int(size_mib * 1024**2),
+        "nbSeeders": seeders,
+        "_downloader": "limetorrents",
+    }
+
+
+def test_download_episode_takes_the_best_copy_from_a_plugin_that_links_to_pages():
+    best = _page_result("Harry Potter S01E02 2160p HMAX WEB-DL DDP5 1 ENG Atmos ITA H265-TBK", 3574, 5810)
+    rows = [
+        _page_result("Harry Potter and the Philosophers Stone S01E02 1080p HEVC x265-MeGusta", 966.4, 8992),
+        best,
+        _page_result("harry potter and the philosophers stone s01e02 1080p web h264-cakes", 4137, 5314),
+        _page_result("Harry Potter S01E01 2160p HMAX WEB-DL DDP5 1 ENG Atmos ITA H265-TBK", 2888, 4236),
+        _page_result("Harry Potter and the Deathly Hallows 2011 Spanish DVDScr [720p] PeeR2Me", 755.5, 1439),
+    ]
+    qbt = PageLinkQBTClient(results_by_variant={"Harry Potter S01E02": rows}, lands={best["fileUrl"]})
+
+    result = download_episode(HARRY_POTTER, 1, 2, qbt)
+
+    assert result.status == "added"
+    assert result.torrent_hash == "cccc"
+    assert result.candidates_considered == 3
+    assert qbt.tried == [(best["fileUrl"], "limetorrents")]
+
+
+def test_download_episode_accepts_a_release_named_after_its_season():
+    row = _page_result("harry potter and the philosophers stone s01e02 1080p web h264-cakes", 4137, 5314)
+    qbt = PageLinkQBTClient(results_by_variant={"Harry Potter S01E02": [row]}, lands={row["fileUrl"]})
+    assert download_episode(HARRY_POTTER, 1, 2, qbt).status == "added"
+
+
+def test_a_plugin_whose_pages_keep_failing_is_skipped_for_the_rest():
+    """Each failure costs the full wait for a torrent that never appears."""
+    rows = [_page_result(f"Harry Potter S01E02 2160p WEB-DL H265-G{n}", 3000 + n, 5000 - n) for n in range(5)]
+    rows.append(_episode_result(fileName="Harry.Potter.S01E02.1080p.WEB.h264-X.mkv", fileUrl="magnet:?xt=urn:btih:BBBB"))
+    qbt = PageLinkQBTClient(results_by_variant={"Harry Potter S01E02": rows})
+
+    result = download_episode(HARRY_POTTER, 1, 2, qbt)
+
+    assert result.status == "added"
+    assert [downloader for _, downloader in qbt.tried] == ["limetorrents", "limetorrents", None]
