@@ -4,6 +4,7 @@ search queries — the Stage 1 equivalent for TV. Family disambiguates
 separate problem, same split as movies' resolve.py/score.py."""
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -11,7 +12,13 @@ from datetime import date, datetime, timedelta, timezone
 from collections import Counter
 
 from app.catalogue.tmdb import TMDBClient
-from app.matching.normalize import normalize_text, generate_variants, token_overlap, tokenize
+from app.matching.normalize import (
+    generate_variants,
+    normalize_text,
+    token_overlap,
+    tokenize,
+    without_apostrophes,
+)
 
 logger = logging.getLogger("app.matching.tv_resolve")
 
@@ -53,6 +60,44 @@ class ShowIdentity:
     # external_ids for the show, which is the fallback path.
     tvdb_id: int | None = None
     imdb_id: str | None = None
+    # What each named season's releases may call the show instead, by season
+    # number — see `season_titles`. Empty for the usual "Season 1".
+    season_titles: dict[int, list[str]] = field(default_factory=dict)
+
+    def titles_for(self, season: int) -> list[str]:
+        """Every title a release of this season may carry."""
+        return self.variants + self.season_titles.get(season, [])
+
+
+# A season name that is only a number, in whichever language TMDB has it
+# ("Season 1", "Series 2", "Temporada 3", "4").
+_NUMBERED_SEASON_RE = re.compile(r"^(\w+ )?\d+$")
+
+
+def season_titles(title: str, seasons: list[dict]) -> dict[int, list[str]]:
+    """The full titles a show's named seasons go by. Some shows give every
+    season its own title and release groups use that instead of the show's:
+    "Harry Potter and the Philosophers Stone S01E02" is season 1 of "Harry
+    Potter", and was turned down as a different, longer-titled show until
+    this existed (2026-12-27). Others append it: "American Horror Story
+    Murder House S01E01".
+
+    Always the show's own title plus the season's, never the season's name
+    alone — "Murder House" by itself could be anything. And only ever used
+    for its own season, so it can't let another show's episodes through."""
+    show_tokens = tokenize(title)
+    titles: dict[int, list[str]] = {}
+    for season in seasons:
+        number, name = season.get("season_number"), season.get("name") or ""
+        key = normalize_text(name)
+        if not number or not show_tokens or not key or key == normalize_text(title):
+            continue
+        if tokenize(name)[: len(show_tokens)] != show_tokens:
+            if _NUMBERED_SEASON_RE.match(key):
+                continue
+            name = f"{title} {name}"
+        titles[number] = list(dict.fromkeys([name, without_apostrophes(name)]))
+    return titles
 
 
 def episode_query(title_variant: str, season: int, episode: int) -> str:
@@ -273,6 +318,7 @@ def identity_from_show(tmdb_id: int, show: dict) -> ShowIdentity:
         poster_path=show.get("poster_path"),
         tvdb_id=(show.get("external_ids") or {}).get("tvdb_id"),
         imdb_id=(show.get("external_ids") or {}).get("imdb_id"),
+        season_titles=season_titles(title, show.get("seasons") or []),
     )
 
 

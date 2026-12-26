@@ -4,6 +4,7 @@ is what makes this CLI-testable."""
 
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -39,6 +40,12 @@ from app.qbittorrent.client import QBTClient, QBTError
 # multi-worker deployment), the same premise the in-memory rate limiter
 # and job queue already rest on.
 _ADD_LOCK = threading.Lock()
+
+# How many of one plugin's page links may fail to become a torrent before
+# the rest of that plugin's are skipped for this request. Each failure costs
+# the whole hash-capture wait, and a site that blocks the page once usually
+# blocks every page.
+_PLUGIN_FAILURES_ALLOWED = 2
 
 
 @dataclass
@@ -346,7 +353,11 @@ def _rank_and_add(
 
     last_attempt: _AddAttempt | None = None
     stragglers: list[dict] = []  # candidates whose add never showed up in time — may still land late
+    plugin_failures: Counter[str] = Counter()
     for winner, winner_score in fitting:
+        downloader = winner.get("_downloader")
+        if downloader and plugin_failures[downloader] >= _PLUGIN_FAILURES_ALLOWED:
+            continue
         # One add at a time, process-wide. Searching runs concurrently
         # now (config.SEARCH_CONCURRENCY), but this block identifies the
         # torrent it just added by diffing qBittorrent's hash list around
@@ -365,11 +376,15 @@ def _rank_and_add(
                 # Only named when there's a drive to name (a box), so
                 # anything else adds exactly as it always has.
                 placement = {"save_path": save_path} if save_path else {}
+                if downloader:
+                    placement["downloader"] = downloader
                 qbt.add_torrent(winner["fileUrl"], category=category, **placement)
                 new_hashes = _capture_new_hashes(qbt, baseline)
             except QBTError as exc:
                 last_attempt = _AddAttempt(winner=winner, score=winner_score, error=str(exc))
                 stragglers.append(winner)
+                if downloader:
+                    plugin_failures[downloader] += 1
                 continue
             torrent_hash = _claim_ours(qbt, new_hashes, winner, stragglers)
         return fitting, _AddAttempt(winner=winner, score=winner_score, succeeded=True, torrent_hash=torrent_hash)

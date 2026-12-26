@@ -1,5 +1,6 @@
 from app.core import config
 from app.matching.normalize import extract_episode_identity, tokenize
+from app.matching.pack_score import passes_season_pack_gate
 from app.matching.pipeline_settings import PipelineSettings
 from app.matching.tv_resolve import ShowIdentity
 from app.matching.tv_score import passes_episode_relevance_gate
@@ -270,3 +271,22 @@ def test_episode_gate_checks_a_year_sitting_right_after_the_title():
     assert passes_episode_relevance_gate("Ted.2009.S01E01.2160p.WEB-DL.mkv", TED_2024, 1, 1) is False
     # A year elsewhere in the name (a season's own year) is left alone.
     assert passes_episode_relevance_gate("Batman.The.Brave.and.the.Bold.S03E01.2010.2160p.mkv", BRAVE, 3, 1) is True
+
+
+def test_a_seasons_own_title_only_counts_for_that_season():
+    show = ShowIdentity(
+        tmdb_id=1,
+        title="Harry Potter",
+        original_title="Harry Potter",
+        variants=["Harry Potter"],
+        first_air_year=2026,
+        season_titles={1: ["Harry Potter and the Philosophers Stone"]},
+    )
+    name = "Harry.Potter.and.the.Philosophers.Stone.S{}E02.1080p.WEB.h264-cakes"
+    assert passes_episode_relevance_gate(name.format("01"), show, 1, 2) is True
+    assert passes_episode_relevance_gate(name.format("02"), show, 2, 2) is False
+    # Still a longer title than any this show has.
+    other = "Harry.Potter.Wizards.of.Baking.S01E02.1080p.WEB.h264"
+    assert passes_episode_relevance_gate(other, show, 1, 2) is False
+    assert passes_season_pack_gate("Harry.Potter.and.the.Philosophers.Stone.S01.1080p.WEB", show, 1) is True
+    assert passes_season_pack_gate("Harry.Potter.and.the.Philosophers.Stone.2001.1080p.BluRay", show, 1) is False

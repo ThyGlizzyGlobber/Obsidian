@@ -110,7 +110,7 @@ def passes_season_pack_gate(
     tokens = tokenize(file_name)
     return (
         matches_any_variant(
-            tokens, identity.variants, identity.first_air_year, config.PACK_YEAR_TOLERANCE
+            tokens, identity.titles_for(season), identity.first_air_year, config.PACK_YEAR_TOLERANCE
         )
         and has_season_token(tokens, season)
         and not has_any_episode_token(tokens)

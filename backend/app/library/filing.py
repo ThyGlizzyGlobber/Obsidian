@@ -158,7 +158,7 @@ def find_existing_episode_file(show_identity: ShowIdentity, season: int, episode
             if not path.is_file() or path.suffix.lower() not in config.VIDEO_EXTENSIONS:
                 continue
             tokens = tokenize(path.stem)
-            if matches_any_variant(tokens, show_identity.variants) and has_episode_token(tokens, season, episode):
+            if matches_any_variant(tokens, show_identity.titles_for(season)) and has_episode_token(tokens, season, episode):
                 return path
     return None
 
@@ -216,7 +216,7 @@ def find_existing_episode_files(show_identity: ShowIdentity, season: int, episod
     wanted = set(episodes)
     listing = [entry for root in drives.library_roots("tv") if root.is_dir() for entry in _tv_library_videos(root)]
     for path, tokens in listing:
-        if not matches_any_variant(tokens, show_identity.variants):
+        if not matches_any_variant(tokens, show_identity.titles_for(season)):
             continue
         for episode in wanted - found.keys():
             if has_episode_token(tokens, season, episode):

@@ -4,6 +4,7 @@ rather than unit tested (see project.md's Stage 2/3 manual validation
 runs)."""
 
 import pytest
+import qbittorrentapi
 
 from app.qbittorrent.client import QBTClient, QBTError
 
@@ -88,6 +89,98 @@ def test_add_torrent_raises_when_metadata_reports_a_failure():
     )
     with pytest.raises(QBTError):
         client.add_torrent("http://dead-link.example/x.torrent", category="movies")
+
+
+@pytest.mark.parametrize("refusal", [qbittorrentapi.Conflict409Error, qbittorrentapi.HTTP400Error])
+def test_an_add_refused_over_http_is_a_qbt_error_so_the_next_candidate_is_tried(refusal):
+    """WebAPI 2.14+ answers a failed add with a 409 the client library
+    raises, which used to end the whole request on its first candidate."""
+
+    def _refuse(self, **kwargs):
+        raise refusal("nope")
+
+    client = object.__new__(QBTClient)
+    client._client = type("FakeUnderlyingClient", (), {"torrents_add": _refuse})()
+    with pytest.raises(QBTError):
+        client.add_torrent("magnet:?xt=urn:btih:AAAA", category="tv")
+
+
+# -- results that link to a page: only the plugin that found them can turn
+#    that page into a torrent (`downloader`, WebAPI 2.13.1+) --
+
+_PAGE = "https://www.limetorrents.lol/Some-Show-torrent-1.html"
+
+
+class _SearchingClient:
+    """The parts of qbittorrentapi.Client a search and an add touch."""
+
+    def __init__(self, rows, api_version="2.15.1"):
+        self._rows, self._api_version = rows, api_version
+        self.adds = []
+        self.search = self
+
+    def start(self, **kwargs):
+        return self
+
+    def status(self):
+        return [{"status": "Stopped"}]
+
+    def results(self):
+        return {"results": self._rows}
+
+    def delete(self):
+        pass
+
+    def app_web_api_version(self):
+        return self._api_version
+
+    def torrents_add(self, urls=None, category=None, downloader=None):
+        self.adds.append((urls, category, downloader))
+        return FakeMetadata(added_torrent_ids=[], success_count=0, pending_count=1, failure_count=0)
+
+
+class _OldLibraryClient(_SearchingClient):
+    def torrents_add(self, urls=None, category=None):
+        raise AssertionError("not reached")
+
+
+def _searching(underlying):
+    client = object.__new__(QBTClient)
+    client._client = underlying
+    return client
+
+
+def test_search_names_the_plugin_that_can_download_a_page_link():
+    rows = [
+        {"engineName": "limetorrents", "fileUrl": _PAGE, "descrLink": _PAGE},
+        {"engineName": "piratebay", "fileUrl": "magnet:?xt=urn:btih:AAAA", "descrLink": "https://tpb.example/1"},
+        {"engineName": "torlock", "fileUrl": "https://torlock.com/tor/1.torrent", "descrLink": "https://torlock.com/1"},
+    ]
+    found = _searching(_SearchingClient(rows)).search("some show")
+    assert [r.get("_downloader") for r in found] == ["limetorrents", None, None]
+
+
+@pytest.mark.parametrize("underlying", [_SearchingClient, _OldLibraryClient])
+def test_search_leaves_page_links_alone_when_they_cant_be_downloaded(underlying):
+    """An older qBittorrent would fetch the page as if it were a torrent, and
+    an older client library can't ask for anything else."""
+    version = "2.11.2" if underlying is _SearchingClient else "2.15.1"
+    rows = [{"engineName": "limetorrents", "fileUrl": _PAGE, "descrLink": _PAGE}]
+    assert "_downloader" not in _searching(underlying(rows, version)).search("some show")[0]
+
+
+def test_add_torrent_hands_a_page_link_to_its_plugin():
+    underlying = _SearchingClient([])
+    _searching(underlying).add_torrent(_PAGE, category="tv", downloader="limetorrents")
+    assert underlying.adds == [(_PAGE, "tv", "limetorrents")]
+
+
+def test_the_installed_client_library_can_send_a_downloader():
+    """requirements.txt promises this; without it page links are dropped."""
+    client = object.__new__(QBTClient)
+    client._client = qbittorrentapi.Client(host="nowhere.invalid")
+    client._client.app_web_api_version = lambda: "2.15.1"
+    assert client._can_download_through_plugins() is True
 
 
 # -- torrent_files() — Stage 11's library/filing.py reads this to pick the

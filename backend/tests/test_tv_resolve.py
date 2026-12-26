@@ -13,6 +13,7 @@ from app.matching.tv_resolve import (
     season_is_complete,
     season_pack_queries,
     season_range_pack_queries,
+    season_titles,
     series_pack_queries,
     series_pack_query,
 )
@@ -761,3 +762,35 @@ def test_a_season_with_no_usual_length_is_refused():
     "usual" to measure against — which length is the double? Declining
     is the only honest answer."""
     assert align_pack_episodes(_season([48, 24, 48, 24]), list(range(1, 7))) is None
+
+
+# -- season_titles: a named season's releases go by its title --
+
+
+def test_a_season_titled_after_the_show_goes_by_its_own_title():
+    seasons = [
+        {"season_number": 0, "name": "Specials"},
+        {"season_number": 1, "name": "Harry Potter and the Philosopher's Stone"},
+    ]
+    assert season_titles("Harry Potter", seasons) == {
+        1: ["Harry Potter and the Philosopher's Stone", "Harry Potter and the Philosophers Stone"]
+    }
+
+
+def test_a_season_with_a_name_of_its_own_is_only_ever_used_after_the_shows():
+    seasons = [{"season_number": 1, "name": "Murder House"}, {"season_number": 2, "name": "Asylum"}]
+    assert season_titles("American Horror Story", seasons) == {
+        1: ["American Horror Story Murder House"],
+        2: ["American Horror Story Asylum"],
+    }
+
+
+def test_numbered_and_unnamed_seasons_add_nothing():
+    seasons = [
+        {"season_number": 1, "name": "Season 1"},
+        {"season_number": 2, "name": "Temporada 2"},
+        {"season_number": 3, "name": None},
+        {"season_number": 4, "name": "The Show"},
+        {"season_number": 5, "name": "5"},
+    ]
+    assert season_titles("The Show", seasons) == {}
