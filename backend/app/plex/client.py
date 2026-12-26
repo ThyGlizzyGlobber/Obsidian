@@ -400,7 +400,8 @@ class PlexClient:
 
     def sections(self, server_url: str, server_token: str) -> list[dict]:
         """The server's libraries: [{key, type ('movie'|'show'), title,
-        locations: [paths]}], for the after-import refresh."""
+        locations: [paths], refreshing}], for the refreshes. `refreshing`
+        is whether Plex is scanning it right now."""
         response = self.session.get(
             f"{server_url}/library/sections",
             headers={"Accept": "application/json", "X-Plex-Token": server_token},
@@ -416,6 +417,7 @@ class PlexClient:
                     "type": d.get("type"),
                     "title": d.get("title"),
                     "locations": [loc.get("path") for loc in d.get("Location", []) or [] if loc.get("path")],
+                    "refreshing": bool(d.get("refreshing")),
                 }
             )
         return out

@@ -302,8 +302,8 @@ def get_season_episodes(
     server: PlexServerRow = Depends(require_session_server),
 ) -> dict:
     """One season's episodes with what this household has of each —
-    `in_plex` (a request this app filed, or a matching file already under
-    the TV library), `requested` (a live per-episode or covering pack
+    `in_plex` (a request this app filed and nobody has deleted since, or a
+    matching file already under the TV library), `requested` (a live per-episode or covering pack
     request, with its status/progress), `failed` (the last attempt ended
     badly), `unaired`, or `missing`. Backs the show page's episode list.
 
@@ -319,6 +319,7 @@ def get_season_episodes(
         raise HTTPException(status_code=404, detail=f"season {season_number} of tmdb_id {tmdb_id} not found") from exc
     show = store.get_show_by_tmdb_id(tmdb_id)
     per_episode: dict[int, RequestRow] = {}
+    gone: set[int] = set()
     covering_packs: list[RequestRow] = []
     replacements: dict[int, RequestRow] = {}
     if show is not None:
@@ -329,6 +330,8 @@ def get_season_episodes(
             row = rows_by_id.get(ledger.request_id)
             if row is not None:
                 per_episode[ledger.episode_number] = row
+                if ledger.gone_since:
+                    gone.add(ledger.episode_number)
         for row in store.list_live_packs_for_show(show.id):
             start = row.season_number
             end = row.season_range_end if row.season_range_end is not None else start
@@ -366,7 +369,7 @@ def get_season_episodes(
                 "requested", replacement.status, replacement.download_progress, replacement.id
             )
             replacing = keeps_copy
-        elif row is not None and row.status == "complete":
+        elif row is not None and row.status == "complete" and number not in gone:
             state, status, request_id = "in_plex", row.status, row.id
         elif number in on_disk:
             state = "in_plex"

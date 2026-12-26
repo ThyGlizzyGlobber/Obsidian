@@ -67,6 +67,9 @@ records the minor and major releases, and the patches worth calling out. See
   ready. "This copy is broken" deletes it straight away and gets another. Either way the
   same release isn't picked again. It works for episodes Obsidian didn't add too, as long
   as Plex can say which file it plays.
+- **Refresh Plex.** Deleted something and Obsidian still says it's on Plex? Settings › Plex
+  has a button that scans Plex's libraries and checks again. A deleted episode can then be
+  added again from its show's page. Following a show doesn't bring back what you deleted.
 
 ### Changed
 

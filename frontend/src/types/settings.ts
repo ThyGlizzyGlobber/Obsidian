@@ -130,3 +130,14 @@ export interface AuditLogOut {
   events: AuditEvent[]
   total: number
 }
+
+// GET/POST /api/admin/plex-refresh — mirrors library/plex_refresh.py.
+export interface PlexRefresh {
+  state: 'idle' | 'scanning' | 'checking' | 'done' | 'failed'
+  // Episodes Obsidian had filed that have been deleted, and ones that had
+  // been and are there again.
+  gone: number
+  back: number
+  // Why it failed, or what it couldn't check.
+  message: string | null
+}

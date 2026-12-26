@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.db import PlexServerRow, RequestStore, SessionRow
 from app.plex.client import PlexClient, PlexError, client_from_settings
 from app.plex.library import locate_title
+from app.library.plex_refresh import PlexRefresh
 from app.plex.linking import PlexLinker
 from app.api.deps import (
     _client_ip,
@@ -28,6 +29,7 @@ from app.api.deps import (
     router,
 )
 from app.api.main import app
+from app.api.titles import forget_plex_files
 
 
 # -- Plex account linking (admin server-linking, PIN sign-in). The
@@ -301,6 +303,27 @@ def _resolve_tmdb_ids(client: PlexClient, url: str, token: str, rating_keys: set
                 results[futures[future]] = None
         pool.shutdown(wait=False, cancel_futures=True)
     return results
+
+
+# -- "Refresh Plex" (library/plex_refresh.py). A scan can take minutes, so
+#    starting it answers at once and the page asks how it's going. --
+
+
+_plex_refresh = PlexRefresh(on_checked=forget_plex_files)
+
+
+@admin_router.post("/api/admin/plex-refresh", status_code=202)
+def start_plex_refresh(store: RequestStore = Depends(get_store)) -> dict:
+    """Has every linked server scan its libraries, then checks what's
+    there again. Pressed twice, the second joins the first."""
+    if not store.list_plex_servers():
+        raise HTTPException(status_code=409, detail="Plex isn't connected yet.")
+    return _plex_refresh.start(store)
+
+
+@admin_router.get("/api/admin/plex-refresh")
+def get_plex_refresh() -> dict:
+    return _plex_refresh.status()
 
 
 @router.get("/api/plex/on-deck")

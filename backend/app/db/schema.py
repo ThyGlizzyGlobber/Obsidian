@@ -120,6 +120,11 @@ class StoreSchema:
             if self._ensure_column("show_episodes", "recheck_opted_in", "recheck_opted_in INTEGER NOT NULL DEFAULT 0"):
                 if self._recheck_enabled_now():
                     self._conn.execute("UPDATE show_episodes SET recheck_opted_in = 1")
+            # When "Refresh Plex" found this landed episode on no server and
+            # not on disk (library/plex_refresh.py). The row stays, so
+            # following the show doesn't bring back something a person
+            # deleted; what goes is its claim to be on Plex.
+            self._ensure_column("show_episodes", "gone_since", "gone_since TEXT")
             # Stage 15: torrents explicitly rejected as genuinely defective
             # (bad encode, audio sync drift, wrong cut — anything the
             # search/scoring pipeline's filename-based signals could never

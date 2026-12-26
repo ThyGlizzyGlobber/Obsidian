@@ -61,7 +61,7 @@ files hold a docstring, not re-exports, except `app.db` (the store's one entry p
 | **Updater** | `updater/`: `updates.py`, `deploy.py`, `channel.py` | the two update paths, and `channel.py`: the request files the NAS updater reads |
 | **Box** | `box/`: `drives.py`, `drive_recovery.py`, `plex.py`, `address.py`, `vpn.py` | box-only features |
 | **Plex** | `plex/`: `client.py`, `linking.py`, `library.py`, `audio.py` | the Plex HTTP client, sign-in, what's on Plex across every server, audio-track selection |
-| **Library** | `library/`: `filing.py`, `packs.py`, `copies.py`, `audio.py`, `containers.py`, `reconcile.py` | filing finished downloads (single files and packs), which file is an episode's copy and binning it, default audio tracks, rewrapping containers, cleaning up source torrents |
+| **Library** | `library/`: `filing.py`, `packs.py`, `copies.py`, `audio.py`, `containers.py`, `reconcile.py`, `plex_refresh.py` | filing finished downloads (single files and packs), which file is an episode's copy and binning it, default audio tracks, rewrapping containers, cleaning up source torrents, re-checking Plex for what's been deleted |
 | **Downloads** | `downloads/`: `pipeline.py`, `worker.py` + `searching.py`, `watching.py`, `shows.py`, `rechecks.py`, `housekeeping.py`, `tv_settings.py` | search → filter → score → add, and the background worker: `worker.py` owns the shared state and starts the loops, each loop's work is a mixin in its own module |
 | **HTTP** | `api/` | one module per area. The only place auth is enforced |
 | **CLI** | `cli.py` | recovery commands (`python -m app.cli --help`). Never imports `api/` |

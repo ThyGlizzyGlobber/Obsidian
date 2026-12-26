@@ -61,6 +61,10 @@ class Rechecks:
         # licence to go back over a library nobody asked to be redone.
         if not episode_row.recheck_opted_in:
             return False
+        # Deleted since it landed. Looking for a "better copy" would bring
+        # back something a person chose to be rid of.
+        if episode_row.gone_since:
+            return False
         if settings.episode_recheck_max_attempts and episode_row.recheck_count >= settings.episode_recheck_max_attempts:
             return False
         last = episode_row.last_rechecked_at or episode_row.created_at

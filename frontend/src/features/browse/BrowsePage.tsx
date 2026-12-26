@@ -74,7 +74,8 @@ export default function BrowsePage() {
   const requestedIds = useMemo(() => {
     const ids = new Set<number>()
     for (const r of requests.data ?? []) {
-      if (r.status === 'cancelled') continue
+      // A finished one isn't on its way: it's on Plex, or was and got deleted.
+      if (r.status === 'cancelled' || r.status === 'complete') continue
       const isTv = r.media_type !== 'movie'
       if ((type === 'tv') === isTv) ids.add(r.tmdb_id)
     }
